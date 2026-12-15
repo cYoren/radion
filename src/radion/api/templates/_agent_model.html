@@ -86,17 +86,25 @@
     })
     .then(function (data) {
       catalog = data;
-      (catalog.providers || []).forEach(function (provider) {
+      var withModels = (catalog.providers || []).filter(function (p) { return (p.models || []).length > 0; });
+      var setupNote = document.getElementById("agent-model-setup");
+      if (setupNote) setupNote.hidden = withModels.length > 0;
+      if (withModels.length === 0) {
+        pick.hidden = true;
+        return;
+      }
+      withModels.forEach(function (provider) {
         var option = document.createElement("option");
         option.value = provider.id;
         option.textContent = provider.label + (provider.kind === "remote" ? " — remote" : "");
         providerEl.appendChild(option);
       });
       var rememberedProvider = remembered("radion_agent_provider");
-      var known = (catalog.providers || []).some(function (p) { return p.id === rememberedProvider; });
+      var known = withModels.some(function (p) { return p.id === rememberedProvider; });
       if (known) providerEl.value = rememberedProvider;
-      else if (catalog.default_provider) providerEl.value = catalog.default_provider;
-      pick.hidden = (catalog.providers || []).length === 0;
+      else if (catalog.default_provider && withModels.some(function (p) { return p.id === catalog.default_provider; })) providerEl.value = catalog.default_provider;
+      else providerEl.value = withModels[0].id;
+      pick.hidden = false;
       applyProvider();
     })
     .catch(function () {

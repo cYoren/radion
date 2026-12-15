@@ -1,0 +1,311 @@
+{% extends "base.html" %}
+{% block title %}Settings · Radion{% endblock %}
+{% block head_extra %}
+<style>
+.settings-grid { display: grid; gap: 26px; max-width: 980px; }
+.settings-section { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper-2); padding: 18px 20px; }
+.settings-section h2 { margin: 0 0 4px; }
+.section-header-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.provider-list { display: grid; gap: 10px; margin-top: 14px; }
+.provider-card { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper); padding: 13px 15px; display: grid; gap: 6px; }
+.provider-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.provider-card-head strong { font-size: 14px; }
+.provider-card .mono { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.provider-models { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.badge-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--rule-2); font-size: 11px; color: var(--ink-2); background: var(--paper-3); }
+.badge-pill--local { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.badge-pill--warn { color: var(--urgent); border-color: color-mix(in srgb, var(--urgent) 45%, transparent); }
+.provider-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.provider-state { font-size: 12px; color: var(--muted); }
+.provider-state--ok { color: var(--ok); }
+.provider-state--warn { color: var(--urgent); }
+.provider-empty { padding: 14px; border: 1px dashed var(--rule-2); border-radius: var(--radius); color: var(--muted); font-size: 13px; margin-top: 12px; }
+.provider-note { margin-top: 12px; }
+.transmission-row { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px; }
+.transmission-row input { margin-top: 4px; }
+.transmission-warning { border-left: 2px solid var(--urgent); padding: 8px 12px; margin-top: 12px; background: var(--paper); border-radius: var(--radius); font-size: 13px; color: var(--ink-2); }
+.advanced-panel { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper-2); padding: 12px 16px; }
+.advanced-panel summary { cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+.advanced-panel[open] summary { margin-bottom: 10px; }
+.advanced-links { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+.advanced-links li { display: grid; gap: 2px; padding: 8px 10px; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
+.advanced-links a { font-size: 13px; font-weight: 600; text-decoration: none; }
+.advanced-links span { font-size: 12px; color: var(--muted); }
+dialog.provider-dialog { width: min(620px, calc(100% - 28px)); max-height: 88svh; padding: 0; color: var(--ink); background: var(--paper-2); border: 1px solid var(--rule-2); border-radius: 10px; box-shadow: var(--shadow); }
+dialog.provider-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.provider-dialog-body { padding: 18px 20px; }
+.provider-dialog-body h2 { margin: 0 0 4px; }
+.provider-form-grid { display: grid; gap: 10px; margin-top: 14px; }
+.provider-form-grid .field { display: grid; gap: 4px; }
+.provider-form-grid label { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.provider-form-grid input, .provider-form-grid select, .provider-form-grid textarea {
+  width: 100%; padding: 8px 9px; color: var(--ink); background: var(--paper);
+  border: 1px solid var(--rule-2); border-radius: var(--radius); font: inherit; font-size: 13px;
+}
+.provider-form-grid .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.provider-error { color: var(--critical); font-size: 13px; min-height: 1.2em; }
+.provider-success { color: var(--ok); font-size: 13px; min-height: 1.2em; }
+@media (max-width: 640px) { .provider-form-grid .field-row { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Settings</h1>
+  <p class="sub">Connect a model provider and manage this workstation. Routine reading starts in the <a href="/worklist">Worklist</a>.</p>
+</div>
+<div class="settings-grid">
+  <section class="settings-section" aria-labelledby="providers-heading">
+    <div class="section-header-row">
+      <div>
+        <h2 id="providers-heading">Model providers</h2>
+        <p class="note">Choose which multimodal endpoints the built-in reading agent can use. Local endpoints stay on this machine; remote endpoints send pixels off this machine only after the explicit opt-in below.</p>
+      </div>
+      <button type="button" class="btn btn--sm" id="add-provider">Add provider</button>
+    </div>
+    {% if providers_payload.errors %}
+    <div class="note-well note-well--strong" role="alert">
+      <strong>providers.yaml has entries that could not be loaded:</strong>
+      <ul>{% for error in providers_payload.errors %}<li>{{ error }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    {% set ns = namespace(count=0) %}
+    <div class="provider-list" id="provider-list">
+      {% for provider in providers_payload.providers if provider.models %}
+        {% set ns.count = ns.count + 1 %}
+        <article class="provider-card" data-provider-id="{{ provider.id }}">
+          <div class="provider-card-head">
+            <strong>{{ provider.label }}</strong>
+            <span class="badge-pill {{ 'badge-pill--local' if provider.local else '' }}">{{ 'Local' if provider.local else 'Remote' }}</span>
+            {% if provider.kind and provider.kind != ('local' if provider.local else 'remote') %}<span class="badge-pill">{{ provider.kind }}</span>{% endif %}
+            <span class="note mono">id: {{ provider.id }}</span>
+          </div>
+          <span class="mono">{{ provider.base_url }}</span>
+          <div class="provider-models">
+            {% for model in provider.models %}<span class="badge-pill">{{ model }}</span>{% endfor %}
+          </div>
+          <span class="provider-state {{ 'provider-state--ok' if provider.key_configured else ('provider-state--warn' if not provider.local else '') }}">
+            {% if provider.key_configured %}API key configured
+            {% elif provider.local %}Local endpoint — no key required
+            {% else %}No API key configured yet — required for remote providers{% endif %}
+          </span>
+          <div class="provider-actions">
+            <button type="button" class="btn btn--sm btn--quiet provider-edit" data-provider-id="{{ provider.id }}">Edit</button>
+            <button type="button" class="btn btn--sm btn--quiet provider-remove" data-provider-id="{{ provider.id }}">Remove</button>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+    {% if ns.count == 0 %}
+    <div class="provider-empty">No model provider is configured yet. Add a local Ollama endpoint or a remote OpenAI-compatible endpoint to run the reading agent with a model.</div>
+    {% endif %}
+    <p class="note provider-note">API keys entered here are stored only on this machine in <code>provider-keys.yaml</code> with owner-only permissions. They are never shown again by the interface and never written into <code>providers.yaml</code>. An environment variable still works for server deployments and takes precedence when set.</p>
+  </section>
+
+  <section class="settings-section" aria-labelledby="transmission-heading">
+    <h2 id="transmission-heading">Remote transmission</h2>
+    <p class="note">Required before pixels can be sent to a remote provider (ADR 0012 / ADR 0014). A restricted study still passes the data-class checks before any request leaves this machine.</p>
+    <label class="transmission-row">
+      <input type="checkbox" id="external-transmission" {% if external_transmission %}checked{% endif %}>
+      <span>Allow the built-in agent to send study pixels to a configured remote provider.</span>
+    </label>
+    <div class="transmission-warning">Only enable this if local policy and the study's data-class permit external transmission. Local loopback providers never need this option.</div>
+    <p class="note" id="transmission-status" role="status" style="margin-top:10px"></p>
+  </section>
+
+  <details class="advanced-panel">
+    <summary>Advanced and research tools</summary>
+    <p class="note">Not needed for routine reading. These screens cover agent run supervision, benchmarks and integrations.</p>
+    <ul class="advanced-links">
+      <li><a href="/agent-runs">Agent runs</a><span>Supervise durable runs, approvals and replay traces.</span></li>
+      <li><a href="/agent">Agent harness</a><span>Scripted policy, MCP tools and integration examples for builders.</span></li>
+      <li><a href="/research">Research</a><span>Benchmark index for research evaluation.</span></li>
+      <li><a href="/scorecard">Benchmark scorecard</a><span>Compare scored runs across installed task packs.</span></li>
+      <li><a href="/connect">Connect MCP clients</a><span>Copy settings for Claude Code, Codex, Hermes and other clients.</span></li>
+      <li><a href="/plugins">Plugins and tools</a><span>Inspect registered diagnostic tools and the plugin folder.</span></li>
+      <li><a href="/docs">HTTP API</a><span>Browse the API reference for integrations.</span></li>
+    </ul>
+  </details>
+</div>
+
+<dialog class="provider-dialog" id="provider-dialog" aria-labelledby="provider-dialog-title">
+  <form id="provider-form" method="dialog">
+    <div class="provider-dialog-body">
+      <h2 id="provider-dialog-title">Add provider</h2>
+      <p class="note" id="provider-dialog-note">Any OpenAI-compatible chat endpoint with vision and tool calling works.</p>
+      <div class="preset-row" id="preset-row">
+        <button type="button" class="btn btn--sm btn--quiet" data-preset="ollama">Preset: Ollama (local)</button>
+        <button type="button" class="btn btn--sm btn--quiet" data-preset="openai">Preset: OpenAI-compatible (remote)</button>
+      </div>
+      <div class="provider-form-grid">
+        <div class="field-row">
+          <div class="field">
+            <label for="provider-id">Provider id</label>
+            <input id="provider-id" name="id" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" placeholder="e.g. ollama or deepseek" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="provider-label">Display name</label>
+            <input id="provider-label" name="label" required placeholder="e.g. Ollama (this machine)">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="provider-kind">Kind</label>
+            <select id="provider-kind" name="kind">
+              <option value="local">Local (loopback only)</option>
+              <option value="remote">Remote (leaves this machine)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="provider-base-url">Base URL</label>
+            <input id="provider-base-url" name="base_url" required placeholder="http://localhost:11434 or https://api.example.com/v1" autocomplete="off">
+          </div>
+        </div>
+        <div class="field">
+          <label for="provider-models">Models (comma separated model ids)</label>
+          <textarea id="provider-models" name="models" rows="2" required placeholder="qwen3-vl:8b, qwen3-vl:32b"></textarea>
+        </div>
+        <div class="field">
+          <label for="provider-api-key">API key <span class="note">(write-only, stored locally)</span></label>
+          <input id="provider-api-key" name="api_key" type="password" autocomplete="new-password" placeholder="Leave blank for a local endpoint or to keep an existing saved key">
+        </div>
+        <div class="field">
+          <label for="provider-api-key-env">Or environment variable name <span class="note">(optional, advanced)</span></label>
+          <input id="provider-api-key-env" name="api_key_env" placeholder="e.g. RADION_DEEPSEEK_API_KEY" autocomplete="off">
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;font-weight:400" id="clear-key-row" hidden>
+          <input type="checkbox" id="provider-clear-key" name="clear_key" style="width:auto">
+          <span class="note">Remove the saved API key for this provider</span>
+        </label>
+      </div>
+      <p class="provider-error" id="provider-form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn--sm btn--quiet" id="provider-cancel">Cancel</button>
+        <button type="submit" class="btn btn--sm" id="provider-save">Save provider</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  "use strict";
+  const providers = {{ providers_payload.providers | tojson }};
+  const dialog = document.getElementById("provider-dialog");
+  const form = document.getElementById("provider-form");
+  const errorEl = document.getElementById("provider-form-error");
+  const clearRow = document.getElementById("clear-key-row");
+  const titleEl = document.getElementById("provider-dialog-title");
+  const presetRow = document.getElementById("preset-row");
+  let editingId = null;
+
+  function providerById(id) {
+    return providers.find(p => p.id === id);
+  }
+  function setError(message) {
+    errorEl.textContent = message || "";
+  }
+  function openDialog(provider) {
+    form.reset();
+    setError("");
+    editingId = provider ? provider.id : null;
+    clearRow.hidden = !provider;
+    titleEl.textContent = provider ? "Edit provider" : "Add provider";
+    presetRow.hidden = !!provider;
+    form.elements.id.readOnly = !!provider;
+    form.elements.api_key.required = false;
+    if (provider) {
+      form.elements.id.value = provider.id;
+      form.elements.label.value = provider.label;
+      form.elements.kind.value = provider.local ? "local" : "remote";
+      form.elements.base_url.value = provider.base_url;
+      form.elements.models.value = (provider.models || []).join(", ");
+    }
+    dialog.showModal();
+    (provider ? form.elements.label : form.elements.id).focus();
+  }
+  function fillPreset(name) {
+    if (name === "ollama") {
+      form.elements.id.value = "ollama";
+      form.elements.label.value = "Ollama (this machine)";
+      form.elements.kind.value = "local";
+      form.elements.base_url.value = "http://localhost:11434";
+      form.elements.models.value = "qwen3-vl:8b";
+    } else if (name === "openai") {
+      form.elements.id.value = "openai";
+      form.elements.label.value = "OpenAI-compatible (remote)";
+      form.elements.kind.value = "remote";
+      form.elements.base_url.value = "https://api.openai.com/v1";
+      form.elements.models.value = "";
+      form.elements.models.placeholder = "e.g. gpt-4.1-mini or your provider's vision model id";
+    }
+  }
+  document.getElementById("add-provider").addEventListener("click", () => openDialog(null));
+  document.getElementById("provider-cancel").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+  document.querySelectorAll("#preset-row [data-preset]").forEach(btn =>
+    btn.addEventListener("click", () => fillPreset(btn.dataset.preset)));
+  document.querySelectorAll(".provider-edit").forEach(btn =>
+    btn.addEventListener("click", () => {
+      const provider = providerById(btn.dataset.providerId);
+      if (provider) openDialog(provider);
+    }));
+  document.querySelectorAll(".provider-remove").forEach(btn =>
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.providerId;
+      if (!confirm("Remove provider " + id + " and its saved key from this machine?")) return;
+      const response = await fetch("/ui/providers/" + encodeURIComponent(id), { method: "DELETE" });
+      if (response.ok) location.reload();
+      else alert("Could not remove provider: " + ((await response.json().catch(() => ({}))).detail || response.status));
+    }));
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    setError("");
+    const save = document.getElementById("provider-save");
+    save.disabled = true;
+    const payload = {
+      id: form.elements.id.value.trim(),
+      label: form.elements.label.value.trim(),
+      kind: form.elements.kind.value,
+      base_url: form.elements.base_url.value.trim(),
+      models: form.elements.models.value.trim(),
+      api_key: form.elements.api_key.value.trim(),
+      api_key_env: form.elements.api_key_env.value.trim(),
+      clear_key: form.elements.clear_key.checked,
+    };
+    try {
+      const response = await fetch("/ui/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Could not save provider (" + response.status + ")");
+      location.reload();
+    } catch (caught) {
+      setError(caught.message || String(caught));
+      save.disabled = false;
+    }
+  });
+  const toggle = document.getElementById("external-transmission");
+  const status = document.getElementById("transmission-status");
+  toggle.addEventListener("change", async () => {
+    status.textContent = "Saving…";
+    try {
+      const response = await fetch("/ui/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ llm_allow_external_transmission: toggle.checked }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Could not save preference");
+      status.textContent = toggle.checked ? "Remote transmission allowed." : "Remote transmission blocked.";
+    } catch (caught) {
+      toggle.checked = !toggle.checked;
+      status.textContent = "Could not save: " + (caught.message || caught);
+    }
+  });
+})();
+</script>
+{% endblock %}

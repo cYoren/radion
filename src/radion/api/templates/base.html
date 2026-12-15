@@ -364,13 +364,9 @@ details[open] summary { margin-bottom: 8px; }
       </svg>
     </a>
     {% set path = request.url.path %}
-    {% set research_replay = path.endswith("/replay") and ledger_run is defined and ledger_run.pack_id %}
     <nav class="nav" aria-label="Primary">
-      <a href="/agent-runs" {% if path in ("/agent-runs", "/agent", "/agent/run") or (path.endswith("/replay") and not research_replay) %}aria-current="page"{% endif %}>Agent runs</a>
-      <a href="/worklist" {% if path.startswith("/worklist") %}aria-current="page"{% endif %}>Worklist</a>
-      <a href="/" {% if path == "/" or path.startswith("/studies") %}aria-current="page"{% endif %}>Reading Room</a>
-      <a href="/research" {% if research_replay or path.startswith(("/research", "/scorecard")) %}aria-current="page"{% endif %}>Research</a>
-      <a href="/settings" {% if path.startswith(("/settings", "/plugins", "/connect")) %}aria-current="page"{% endif %}>Settings</a>
+      <a href="/worklist" {% if path.startswith(("/worklist", "/studies", "/runs")) %}aria-current="page"{% endif %}>Worklist</a>
+      <a href="/settings" {% if path.startswith(("/settings", "/plugins", "/connect", "/research", "/scorecard", "/agent", "/agent-runs")) %}aria-current="page"{% endif %}>Settings</a>
     </nav>
     <div class="header-tools">
       <label class="reviewer-pill" title="Named reviewer account recorded in audit log and finding reviews">

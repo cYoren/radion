@@ -23,11 +23,16 @@ from fastapi.testclient import TestClient
 
 from radion.agent.providers import (
     ProviderError,
+    delete_provider,
     is_local_url,
     load_catalog,
+    load_provider_keys,
+    provider_keys_file,
     providers_file,
     resolve_endpoint,
     run_label,
+    save_provider_key,
+    upsert_provider,
 )
 from radion.config import Settings, reset_settings_cache
 
@@ -98,6 +103,7 @@ def test_catalog_reads_providers_and_never_carries_a_key(tmp_path: Path, monkeyp
         "models",
         "local",
         "opt_in_required",
+        "key_configured",
     }
     assert public["providers"][1]["opt_in_required"] is True
     assert public["providers"][0]["opt_in_required"] is False
@@ -179,6 +185,40 @@ def test_no_provider_keeps_the_configured_endpoint_and_old_label(tmp_path: Path)
     # A provider with no model chosen resolves to the first model it offers, so
     # the label states the model that will actually answer.
     assert run_label(_settings(path), provider="ollama") == "ollama/qwen3-vl:8b"
+
+
+def test_saved_provider_key_is_private_and_resolved(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "providers.yaml"
+    settings = _settings(path)
+    upsert_provider(settings, REMOTE)
+    save_provider_key(settings, "deepseek", "sk-saved-in-private-store")
+    keys_path = provider_keys_file(settings)
+    assert keys_path.stat().st_mode & 0o777 == 0o600
+    assert "sk-saved-in-private-store" in keys_path.read_text(encoding="utf-8")
+    assert "sk-saved-in-private-store" not in path.read_text(encoding="utf-8")
+    catalog = load_catalog(settings)
+    assert catalog.get("deepseek").key_configured is True
+    assert "sk-saved-in-private-store" not in json.dumps(catalog.public())
+    assert resolve_endpoint(settings, provider="deepseek").api_key == "sk-saved-in-private-store"
+    # An explicit environment variable still takes precedence.
+    monkeypatch.setenv("RADION_TEST_DEEPSEEK_KEY", "sk-from-env")
+    assert resolve_endpoint(settings, provider="deepseek").api_key == "sk-from-env"
+    # Deleting the provider removes its saved key too.
+    delete_provider(settings, "deepseek")
+    assert "sk-saved-in-private-store" not in json.dumps(load_provider_keys(settings))
+
+
+def test_saved_local_preference_applies_unless_env_wins(tmp_path: Path, monkeypatch) -> None:
+    from radion.config import save_preferences
+
+    path = tmp_path / "providers.yaml"
+    settings = _settings(path)
+    save_preferences(settings, {"llm_allow_external_transmission": True})
+    fresh = Settings(providers_file=path, llm_base_url="http://localhost:11434", llm_model="")
+    assert fresh.llm_allow_external_transmission is True
+    monkeypatch.setenv("RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION", "false")
+    overridden = Settings(providers_file=path, llm_base_url="http://localhost:11434", llm_model="")
+    assert overridden.llm_allow_external_transmission is False
 
 
 # -- the reading room --------------------------------------------------------
@@ -373,3 +413,52 @@ def test_the_reading_room_includes_the_picker(agent_room) -> None:
     assert 'id="agent-provider"' in page.text
     assert 'id="agent-model"' in page.text
     assert "/ui/providers" in page.text
+
+
+def test_settings_manages_providers_and_nav_is_radiologist_first(agent_room) -> None:
+    client, _study_uid, provider_path = agent_room
+    # Primary navigation has only the two radiologist-facing areas.
+    worklist_page = client.get("/worklist").text
+    nav = worklist_page.split('<nav class="nav"', 1)[1].split("</nav>", 1)[0]
+    assert "Worklist" in nav and "Settings" in nav
+    assert "Research" not in nav and "Agent runs" not in nav
+    settings_page = client.get("/settings")
+    assert settings_page.status_code == 200
+    assert "Model providers" in settings_page.text
+    assert "Advanced and research tools" in settings_page.text
+    # Create a remote provider through the Settings API with a write-only key.
+    created = client.post(
+        "/ui/providers",
+        json={
+            "id": "ui-test-provider",
+            "label": "UI test remote",
+            "kind": "remote",
+            "base_url": "https://api.example.com/v1",
+            "models": "vision-a, vision-b",
+            "api_key": "sk-created-in-settings",
+        },
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()
+    saved = next(p for p in body["providers"] if p["id"] == "ui-test-provider")
+    assert saved["models"] == ["vision-a", "vision-b"]
+    assert saved["key_configured"] is True
+    assert "sk-created-in-settings" not in created.text
+    assert "sk-created-in-settings" not in provider_path.read_text(encoding="utf-8")
+    keys_path = provider_path.parent / "provider-keys.yaml"
+    assert keys_path.stat().st_mode & 0o777 == 0o600
+    # Explicit remote-transmission opt-in persists in the local preferences file.
+    before = client.get("/ui/providers").json()["external_transmission"]
+    toggled = client.post(
+        "/ui/preferences", json={"llm_allow_external_transmission": not before}
+    )
+    assert toggled.status_code == 200, toggled.text
+    assert toggled.json()["external_transmission"] is (not before)
+    assert (provider_path.parent / "preferences.yaml").is_file()
+    # Restore the default so later tests sharing the module fixture are unaffected.
+    client.post("/ui/preferences", json={"llm_allow_external_transmission": before})
+    # Remove the provider through the UI endpoint; its key is removed with it.
+    deleted = client.delete("/ui/providers/ui-test-provider")
+    assert deleted.status_code == 200, deleted.text
+    assert all(p["id"] != "ui-test-provider" for p in deleted.json()["providers"])
+    assert "ui-test-provider" not in load_provider_keys(Settings(providers_file=provider_path))

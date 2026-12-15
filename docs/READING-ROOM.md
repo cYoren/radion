@@ -15,8 +15,8 @@ appears here the same way.
 | **Worklist** (exists) | sees studies by recent analysis or import and can add a DICOM folder or zip |
 | **Study** | reads the exam next to the agent: viewer on the left, agent panel on the right |
 | **Run replay** | steps through a finished run: each view, mark, measurement and sentence, in order; shareable link |
-| **Scorecard** | sees how each agent scores, per skill and modality, on public packs and on this site's own reviewed cases |
-| **Connect** | copies the settings to plug in an outside agent, or picks a model for the built-in runner |
+| **Settings** | connects a model provider (local Ollama or remote OpenAI-compatible), saves a write-only API key locally and manages the remote-transmission opt-in |
+| **Advanced and research tools** (collapsed under Settings) | Agent runs supervision, Agent harness, Research/Scorecard benchmark, MCP Connect and Plugins — hidden from the primary Worklist + Settings navigation so routine reading stays radiologist-first |
 
 ## The study screen
 
@@ -173,16 +173,23 @@ writes one behaves exactly as it did before.
 
 Decisions worth knowing:
 
-- **Keys are never written by radion.** A provider names an environment variable
-  (`api_key_env`), and that variable may itself point at a file through the
-  `FOO_FILE` convention. An entry carrying anything key-shaped is refused, as is
-  a provider declared `local` that points at a public host — a mislabelled local
-  provider is how pixels leave a machine by accident. The picker endpoint never
-  returns a key.
+- **Keys never live in `providers.yaml`.** The Settings screen writes a provider
+  entry there and stores an API key entered in the app separately in
+  `provider-keys.yaml` in the same data root with owner-only (0600) permissions;
+  the catalogue endpoint returns only a boolean `key_configured`, never the key.
+  For server deployments a provider can still name an environment variable
+  (`api_key_env`, with the `FOO_FILE` convention), and an explicit environment
+  variable takes precedence over the local store. An entry carrying anything
+  key-shaped in `providers.yaml` is refused, as is a provider declared `local`
+  that points at a public host — a mislabelled local provider is how pixels leave
+  a machine by accident.
 - **The ADR 0012 / 0014 gates judge the chosen endpoint**, not `Settings`: a
-  remote provider still needs `RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION=true` and a
-  non-public study still needs `RADION_MCP_ALLOW_RESTRICTED=true`, with burned-in
-  text blocking last. Packages cannot grant what those refuse.
+  remote provider still needs remote transmission allowed and a non-public study
+  still needs the restricted-study opt-in, with burned-in text blocking last.
+  The Settings screen can persist the explicit remote-transmission opt-in in
+  `preferences.yaml` (same data root, 0600); `RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION`
+  and `RADION_MCP_ALLOW_RESTRICTED` still win when set in the environment.
+  Packages cannot grant what those refuse.
 - **A permission can only tighten.** `deny` records a refusal instead of running
   the tool; the tool's own gates (`WritesDisabled`, writes flag, ADR 0014) run
   afterwards regardless.
