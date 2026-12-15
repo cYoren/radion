@@ -67,6 +67,34 @@ ANALYSIS_LATENCY = Histogram(
 )
 
 
+def _demo_data_dir(settings) -> Path | None:
+    candidates: list[Path] = []
+    if getattr(settings, "demo_data_dir", None):
+        candidates.append(Path(settings.demo_data_dir))
+    candidates.append(Path(__file__).resolve().parents[3] / "demo-data")
+    for candidate in candidates:
+        if (candidate / "cxr" / "truth.json").is_file():
+            return candidate
+    return None
+
+
+def _demo_cases(settings) -> list[tuple[dict, list[Path]]]:
+    root = _demo_data_dir(settings)
+    if root is None:
+        return []
+    try:
+        truth = json.loads((root / "cxr" / "truth.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    cases: list[tuple[dict, list[Path]]] = []
+    for case in truth.get("cases") or []:
+        directory = root / "cxr" / "inbox" / str(case.get("directory") or "")
+        files = sorted(p for p in directory.glob("*.dcm") if p.is_file()) if directory.is_dir() else []
+        if files:
+            cases.append((case, files))
+    return cases
+
+
 def create_app() -> FastAPI:
     state: dict = {}
 
@@ -1107,6 +1135,39 @@ def create_app() -> FastAPI:
         pairs = [(f.filename or "file.dcm", await f.read()) for f in files]
         return _do_upload(pairs, analyse_async=analyse)
 
+    @app.post("/ui/demo-cases/load", dependencies=console)
+    def ui_load_demo_cases() -> dict:
+        """Load the bundled public demo radiographs (idempotent per study UID)."""
+        from radion.dicom.upload import UploadError, ingest_uploaded_files
+
+        cases = _demo_cases(settings())
+        if not cases:
+            raise HTTPException(status_code=404, detail="no bundled demo cases are available")
+        loaded: list[str] = []
+        skipped: list[str] = []
+        errors: list[str] = []
+        for case, paths in cases:
+            study_uid = str(case.get("study_uid") or "")
+            if study_uid and state["store"].get_study(study_uid) is not None:
+                skipped.append(study_uid)
+                continue
+            payload = [(path.name, path.read_bytes()) for path in paths]
+            try:
+                result = ingest_uploaded_files(
+                    payload, settings=settings(), store=state["store"], analyse_async=True
+                )
+            except UploadError as exc:
+                errors.append(f"{case.get('directory')}: {exc}")
+                continue
+            loaded.append(result["study_uid"])
+        return {
+            "loaded": len(loaded),
+            "skipped": len(skipped),
+            "failed": len(errors),
+            "errors": errors,
+            "study_uids": loaded + skipped,
+        }
+
     @app.post("/ui/studies/import-nifti", dependencies=console)
     async def ui_import_nifti(
         file: UploadFile = File(...),
@@ -1373,6 +1434,7 @@ def create_app() -> FastAPI:
     @app.get("/worklist", response_class=HTMLResponse, dependencies=console)
     def worklist_page(request: Request, limit: int = Query(default=100, le=500)) -> HTMLResponse:
         rows = store().list_worklist(limit)
+        demo_cases = _demo_cases(settings())
         return templates.TemplateResponse(
             request,
             "worklist.html",
@@ -1381,6 +1443,7 @@ def create_app() -> FastAPI:
                 "viewer_url": settings().viewer_url,
                 # Shown on a desktop install only: where this computer keeps the exams.
                 "data_root": settings().desktop_root,
+                "demo_count": len(demo_cases),
             },
         )
 

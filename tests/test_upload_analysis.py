@@ -108,3 +108,27 @@ def test_worker_analyses_an_uploaded_study_offline(
     assert bundle_id.startswith("bnd_")
     assert store.get_run(bundle_id) is not None
     assert store.get_study(uploaded["study_uid"]) is not None
+
+
+def test_single_png_radiograph_upload_wraps_and_queues(settings: Settings, store) -> None:
+    import numpy as np
+    from PIL import Image
+
+    image_path = Path(settings.work_dir) / "upload-source.png"
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    array = np.full((96, 80), 120, dtype=np.uint8)
+    array[20:70, 10:35] = 40
+    Image.fromarray(array).save(image_path)
+    result = ingest_uploaded_files(
+        [("chest.png", image_path.read_bytes())],
+        settings=settings,
+        store=store,
+        analyse_async=True,
+    )
+    assert result["modality"] == "DX"
+    assert result["body_region"] == "chest"
+    assert result["data_class"] == "restricted"
+    assert result["queued_job_id"]
+    row = store.get_study(result["study_uid"])
+    assert row is not None
+    assert "chest.png" in (row.get("description") or "")

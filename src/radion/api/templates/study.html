@@ -519,8 +519,8 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         <div class="ask-row">
           <input type="text" id="agent-request" name="request" value="Full systematic read" placeholder="Ask the agent: e.g. full read, measure pulmonary nodules, check mediastinum…" aria-label="Instruction for the agent">
           <select id="agent-engine" name="agent" aria-label="Agent engine" style="max-width:155px">
-            <option value="runner" {% if llm_ready %}selected{% endif %}>Built-in Runner{% if not llm_ready %} (fallback){% endif %}</option>
-            <option value="scripted" {% if not llm_ready %}selected{% endif %}>Scripted Baseline</option>
+            <option value="runner" {% if llm_ready %}selected{% endif %}>Model agent{% if not llm_ready %} (model setup needed){% endif %}</option>
+            <option value="scripted" {% if not llm_ready %}selected{% endif %}>Offline scripted demo</option>
           </select>
           <button type="submit" class="btn" id="btn-run-agent">Run</button>
         </div>

@@ -17,6 +17,12 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   the prompt.
 
 ### Changed
+- **Real demo cases and single-image upload (2026-12-15).** The Worklist can
+  load the 12 bundled public chest radiographs from the NIH ChestX-ray14 test
+  split with one click (and the desktop bundle now includes `demo-data/`).
+  Uploading a single PNG/JPEG chest radiograph now wraps it as a DX DICOM and
+  queues analysis instead of failing on a missing helper. Hidden controls are
+  now reliably hidden, and the model picker clears up when no provider is set.
 - **Fix desktop minimize crash on Hyprland/Wayland (2026-12-15).** The Linux
   Electron shell now runs through XWayland (`ozone-platform=x11`) because native
   Wayland minimize hit a Chromium SIGTRAP; the second-instance handler also
