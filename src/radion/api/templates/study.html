@@ -327,45 +327,75 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
   .workstation { grid-template-columns: 1fr; }
   .vp-stage-wrap, .vp-canvas-box { min-height: 420px; }
 }
+.study-details { position: relative; }
+.study-details > summary { cursor: pointer; list-style: none; color: var(--muted); font-size: 12px; border-bottom: 1px dashed var(--rule-2); }
+.study-details > summary::-webkit-details-marker { display: none; }
+.study-details-body {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  margin-top: 8px; padding: 10px 12px; border: 1px solid var(--rule);
+  border-radius: var(--radius); background: var(--paper-2); max-width: min(900px, 80vw);
+}
+.advanced-fold { margin-top: 8px; border-top: 1px dashed var(--rule-2); padding-top: 6px; }
+.advanced-fold > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.is-projection #vp-plane,
+.is-projection #vp-slice-label,
+.is-projection #vp-slice-slider,
+.is-projection #vp-phase-group,
+.is-projection .slice-rail,
+.is-projection #btn-cine,
+.is-projection label[for="cine-fps"],
+.is-projection #cine-fps { display: none !important; }
+@media print { .study-details, .advanced-fold { display: none; } }
 {% endblock %}
 {% block content %}
 
+{% set projection = (study.modality or "") in ("DX", "CR", "DR", "MG", "RF", "XA") %}
 <div class="study-bar">
   <div class="study-title">
     <a href="/worklist" class="note" style="text-decoration:none">&larr; Worklist</a>
     <h1>{{ study.description or "Unnamed study" }}</h1>
     <div class="study-meta">
       <span class="badge">{{ study.modality or "?" }}{% if study.body_region %} · {{ study.body_region }}{% endif %}</span>
-      {% set dc = study.data_class or "restricted" %}
-      <span class="badge {{ 'badge--public' if dc == 'public' else 'badge--restricted' }}" id="study-dataclass-badge">{{ dc }}</span>
-      {% if study.deidentified_by %}
-      <span class="badge" title="Attested by {{ study.deidentified_by }}">de-identified ({{ study.deidentified_by }})</span>
-      {% endif %}
-      <span class="note mono uid">{{ study.study_uid[:38] }}{% if study.study_uid|length > 38 %}…{% endif %}</span>
+      {% if study.study_date %}<span class="note">{{ study.study_date[:10] }}</span>{% endif %}
+      <details class="study-details">
+        <summary>Study details</summary>
+        <div class="study-details-body">
+          <span class="note mono uid">UID {{ study.study_uid }}</span>
+          {% set dc = study.data_class or "restricted" %}
+          <span class="badge {{ 'badge--public' if dc == 'public' else 'badge--restricted' }}" id="study-dataclass-badge">{{ dc }}</span>
+          {% if study.deidentified_by %}<span class="badge" title="Attested by {{ study.deidentified_by }}">de-identified ({{ study.deidentified_by }})</span>{% endif %}
+          {% if dc != "public" and not study.deidentified_by %}
+          <button type="button" class="btn btn--sm btn--quiet" id="btn-mark-deid" title="Record admin attestation that this study was de-identified externally (ADR 0014)">Attest de-identified</button>
+          {% endif %}
+          <a class="btn btn--sm btn--quiet" href="/agent-runs?study_uid={{ study.study_uid|urlencode }}">Run workspace</a>
+          {% if latest_agent_run %}
+          <a class="btn btn--sm btn--quiet" id="replay-link" href="/runs/{{ latest_agent_run.run_id }}/replay">Replay trace</a>
+          {% else %}
+          <a class="btn btn--sm btn--quiet" id="replay-link" href="#" hidden>Replay trace</a>
+          {% endif %}
+          {% if latest_agent_run and latest_agent_run.report and latest_agent_run.report.report_id %}
+          <span class="note">Run {{ latest_agent_run.run_id[:12] }}</span>
+          {% endif %}
+        </div>
+      </details>
     </div>
   </div>
+  {% if ohif_available %}
   <div class="vp-group">
-    <a class="btn btn--sm btn--quiet" href="/agent-runs?study_uid={{ study.study_uid|urlencode }}">Start a run</a>
-    {% if dc != "public" and not study.deidentified_by %}
-    <button type="button" class="btn btn--sm btn--quiet" id="btn-mark-deid" title="Record admin attestation that this study was de-identified externally (ADR 0014)">Attest de-identified</button>
-    {% endif %}
-    {% if latest_agent_run %}
-    <a class="btn btn--sm btn--quiet" id="replay-link" href="/runs/{{ latest_agent_run.run_id }}/replay">Replay trace</a>
-    {% else %}
-    <a class="btn btn--sm btn--quiet" id="replay-link" href="#" hidden>Replay trace</a>
-    {% endif %}
-    <a class="btn btn--sm btn--quiet" href="{{ viewer_url }}/viewer?StudyInstanceUIDs={{ study.study_uid }}" target="_blank" rel="noopener">OHIF tab &nearr;</a>
+    <a class="btn btn--sm btn--quiet" href="{{ viewer_url }}/viewer?StudyInstanceUIDs={{ study.study_uid }}" target="_blank" rel="noopener">Open in OHIF &nearr;</a>
   </div>
+  {% endif %}
 </div>
-
-<div class="workstation">
+<div class="workstation{% if projection %} is-projection{% endif %}">
   <!-- ================= LEFT PANE: LIVE VIEWPORT + OHIF TOGGLE + HAND TOOLS ================= -->
   <section class="viewer-pane" aria-label="Diagnostic viewport and instruments">
     <div class="vp-toolbar">
       <div class="vp-group">
         <div class="seg-switch" role="tablist" aria-label="Viewer surface">
           <button type="button" role="tab" id="tab-live-vp" aria-selected="true">Live Viewport</button>
+          {% if ohif_available %}
           <button type="button" role="tab" id="tab-ohif-vp" aria-selected="false">OHIF Viewer</button>
+          {% endif %}
         </div>
         {% if series_list|length > 1 %}
         <select id="vp-series" aria-label="Series" style="max-width:170px;padding:4px 7px;font-size:12px">
@@ -417,7 +447,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
             <img id="vp-img" alt="Rendered diagnostic slice" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">
             <svg class="vp-overlay" id="vp-svg" viewBox="0 0 768 768" preserveAspectRatio="none" data-tool="scroll"></svg>
           </div>
-          <div class="vp-hud-bottom" id="hud-bottom">Scroll wheel to step slices · Click a step on the right to see where the agent looked</div>
+          <div class="vp-hud-bottom" id="hud-bottom">{{ "Click a step on the right to see where the agent looked" if projection else "Scroll wheel to step slices · Click a step on the right to see where the agent looked" }}</div>
           <div class="vp-loupe" id="vp-loupe" hidden>
             <div class="vp-loupe-head">
               <span id="loupe-label">Agent crop</span>
@@ -473,12 +503,12 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         </div>
       </div>
       <div class="palette-status">
-        <span id="palette-readout">Instrument ready: scroll slices or pick a caliper to measure directly from volume geometry.</span>
+        <span id="palette-readout">{{ "Pick a caliper or tool to measure directly on the image." if projection else "Instrument ready: scroll slices or pick a caliper to measure directly from volume geometry." }}</span>
         <span class="mono note" id="session-meas-count">0 manual measurements</span>
       </div>
       <div class="meas-list" id="meas-list" aria-label="Hand measurements">
         <div class="meas-head"><span>Marks</span><span id="meas-total">none yet</span></div>
-        <div class="meas-empty" id="meas-empty">Every measurement you make appears here. Click one to jump to its slice.</div>
+        <div class="meas-empty" id="meas-empty">Every measurement you make appears here.</div>
         <ul class="meas-rows" id="meas-rows" hidden></ul>
       </div>
     </div>
@@ -503,6 +533,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       <form method="dialog" style="margin-top:12px;text-align:right"><button class="btn btn--sm">Close</button></form>
     </dialog>
 
+    {% if ohif_available %}
     <iframe
       id="ohif-iframe"
       class="ohif-embed"
@@ -510,6 +541,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       data-src="{{ viewer_url }}/viewer?StudyInstanceUIDs={{ study.study_uid }}"
       hidden
     ></iframe>
+    {% endif %}
   </section>
 
   <!-- ================= RIGHT PANE: ASK + LIVE AGENT STEPS + FINDINGS + REPORT ================= -->
@@ -535,7 +567,10 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
           <button type="button" class="chip" data-prompt="Check lung parenchyma and pleura">Lungs &amp; pleura</button>
         </div>
       </form>
-      {% include "_agent_protocols.html" %}
+      <details class="advanced-fold">
+        <summary>Read method &amp; options</summary>
+        {% include "_agent_protocols.html" %}
+      </details>
       <div class="run-status-strip">
         <div>
           <span class="pulse-dot {{ 'is-live' if latest_agent_run and latest_agent_run.status == 'open' else ('is-done' if latest_agent_run else '') }}" id="run-dot"></span>
@@ -940,11 +975,13 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       const shownPhase = typeof view.phase === "number" ? view.phase : vpState.phase;
       phaseLabel.textContent = "Time " + (shownPhase + 1) + " / " + vpState.nPhases + phaseOffsetText(shownPhase);
       phaseSlider.value = String(shownPhase);
-      hudLeft.textContent = (view.plane || "axial").toUpperCase() +
-        (vpState.nPhases > 1 ? (" · t" + (shownPhase + 1) + "/" + vpState.nPhases + phaseOffsetText(shownPhase)) : "") +
-        (view.slab ? (" · MIP " + view.slab.thickness_mm + " mm") : "") +
-        " · " + view.cols + "×" + view.rows +
-        (view.scale_bar_mm ? (" · bar " + view.scale_bar_mm + " mm") : "");
+      hudLeft.textContent = view.projection
+        ? ("PROJECTION" + (view.scale_bar_mm ? (" · scale " + view.scale_bar_mm + " mm") : ""))
+        : ((view.plane || "axial").toUpperCase() +
+          (vpState.nPhases > 1 ? (" · t" + (shownPhase + 1) + "/" + vpState.nPhases + phaseOffsetText(shownPhase)) : "") +
+          (view.slab ? (" · MIP " + view.slab.thickness_mm + " mm") : "") +
+          " · " + view.cols + "×" + view.rows +
+          (view.scale_bar_mm ? (" · scale " + view.scale_bar_mm + " mm") : ""));
       const w = view.window || {};
       hudRight.textContent = (w.preset || w.mode || "window") +
         (typeof w.center === "number" ? (" C:" + Math.round(w.center) + " W:" + Math.round(w.width)) : "");
@@ -1473,21 +1510,23 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
   const liveVpContainer = document.getElementById("live-vp-container");
   const ohifIframe = document.getElementById("ohif-iframe");
 
-  tabLiveVp.addEventListener("click", function(){
-    tabLiveVp.setAttribute("aria-selected", "true");
-    tabOhifVp.setAttribute("aria-selected", "false");
-    liveVpContainer.hidden = false;
-    ohifIframe.hidden = true;
-  });
-  tabOhifVp.addEventListener("click", function(){
-    tabLiveVp.setAttribute("aria-selected", "false");
-    tabOhifVp.setAttribute("aria-selected", "true");
-    liveVpContainer.hidden = true;
-    if (!ohifIframe.getAttribute("src")) {
-      ohifIframe.setAttribute("src", ohifIframe.getAttribute("data-src"));
-    }
-    ohifIframe.hidden = false;
-  });
+  if (tabLiveVp && tabOhifVp && ohifIframe) {
+    tabLiveVp.addEventListener("click", function(){
+      tabLiveVp.setAttribute("aria-selected", "true");
+      tabOhifVp.setAttribute("aria-selected", "false");
+      liveVpContainer.hidden = false;
+      ohifIframe.hidden = true;
+    });
+    tabOhifVp.addEventListener("click", function(){
+      tabLiveVp.setAttribute("aria-selected", "false");
+      tabOhifVp.setAttribute("aria-selected", "true");
+      liveVpContainer.hidden = true;
+      if (!ohifIframe.getAttribute("src")) {
+        ohifIframe.setAttribute("src", ohifIframe.getAttribute("data-src"));
+      }
+      ohifIframe.hidden = false;
+    });
+  }
 
   // Right-pane tabs
   function switchPanel(panelId) {
@@ -1506,41 +1545,53 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
   const stepListEl = document.getElementById("step-list");
   const countStepsEl = document.getElementById("count-steps");
 
+  function friendlyTool(name) {
+    const labels = {
+      get_study: "Study details", get_acquisition: "Acquisition", check_quality: "Image quality",
+      render_view: "View image", get_evidence: "Analysis findings", draft_report: "Draft report",
+      propose_finding: "Propose finding", measure_mask: "Measure lesion", measure_bidimensional: "Measure lesion",
+      measure_distance: "Measure distance", measure_roi: "Measure density", segment_region: "Segment region",
+      segment_threshold: "Segment region", list_studies: "List studies",
+    };
+    return labels[name] || String(name || "Step").replaceAll("_", " ");
+  }
   function summarizeStep(call) {
     const r = call.result || {};
     if (call.error_code || r.error) {
       const err = r.error || r;
-      return "Refused (" + (call.error_code || err.code || "error") + "): " + (err.message || "");
+      return "Could not complete (" + (call.error_code || err.code || "error") + "): " + (err.message || "");
     }
     switch (call.tool) {
+      case "get_study": return "Read the study details.";
+      case "get_acquisition": return "Checked the acquisition settings.";
       case "render_view": {
         if (r.tiles && r.tiles.length) {
-          return "Montage of " + r.tiles.length + " slices (s" + r.tiles[0].slice_index + "–s" + r.tiles[r.tiles.length - 1].slice_index + ")";
+          return "Reviewed a " + r.tiles.length + "-slice overview";
         }
         const vw = r.voxel_window || [];
         const isCrop = r.cols && vw.length === 4 && (vw[0] > 0 || vw[2] > 0 || vw[1] < r.cols - 1 || vw[3] < r.rows - 1);
-        return (r.projection ? "Projection" : ((r.plane || "axial") + " slice " + r.slice_index)) +
-          (isCrop ? " · zoomed FOV crop" : " · full FOV") +
-          (r.overlay ? " · mask overlay" : "");
+        return (r.projection ? "Viewed the radiograph" : ("Viewed " + (r.plane || "axial") + " slice " + r.slice_index)) +
+          (isCrop ? " · zoomed" : "") +
+          (r.overlay ? " · with mask overlay" : "");
       }
       case "measure_mask":
-        return Number(r.equivalent_diameter_mm || 0).toFixed(1) + " mm eq. diameter · " + Number(r.volume_mm3 || 0).toFixed(0) + " mm³ (" + r.measurement_id + ")";
+        return "Measured " + Number(r.equivalent_diameter_mm || 0).toFixed(1) + " mm equivalent diameter · " + Number(r.volume_mm3 || 0).toFixed(0) + " mm³";
       case "measure_bidimensional":
-        return Number(r.long_mm || 0).toFixed(1) + " × " + Number(r.short_mm || 0).toFixed(1) + " mm on slice " + r.slice_index + " (" + r.measurement_id + ")";
+        return "Measured " + Number(r.long_mm || 0).toFixed(1) + " × " + Number(r.short_mm || 0).toFixed(1) + " mm on slice " + r.slice_index;
       case "measure_distance":
-        return Number(r.mm || 0).toFixed(1) + " mm (" + r.measurement_id + ")";
+        return "Measured " + Number(r.mm || 0).toFixed(1) + " mm";
       case "measure_roi":
-        return "Mean " + Number(r.mean || 0).toFixed(1) + " " + (r.unit || "HU") + " (SD " + Number(r.std || 0).toFixed(1) + ")";
+        return "Mean density " + Number(r.mean || 0).toFixed(1) + " " + (r.unit || "HU") + " (SD " + Number(r.std || 0).toFixed(1) + ")";
       case "propose_finding":
         return ((r.concept && r.concept.display) || "Finding") + ": " + (r.text || "grounded claim");
       case "draft_report":
-        return "Grounded report drafted (" + ((r.impression && r.impression.length) || 0) + " impression line(s))";
+        return "Drafted a grounded report (" + ((r.impression && r.impression.length) || 0) + " impression line(s))";
       case "get_evidence":
-        return ((r.findings && r.findings.length) || 0) + " pipeline finding(s), " + ((r.observations && r.observations.length) || 0) + " observation(s)";
+        return "Checked analysis findings: " + ((r.findings && r.findings.length) || 0) + " finding(s), " + ((r.observations && r.observations.length) || 0) + " observation(s)";
       case "check_quality":
-        return (r.items || []).map(function(c){ return c.check + ":" + c.status; }).join(", ") || "geometry checked";
+        return (r.items || []).map(function(c){ return c.check + ": " + c.status; }).join(", ") || "Checked image geometry.";
       default:
-        return call.tool + " completed";
+        return friendlyTool(call.tool) + " completed";
     }
   }
 
@@ -1630,7 +1681,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     li.innerHTML =
       '<div class="step-head">' +
         '<span class="step-seq">#' + String(call.seq).padStart(2, "0") + '</span>' +
-        '<span class="step-tool">' + call.tool + '</span>' +
+        '<span class="step-tool">' + friendlyTool(call.tool) + '</span>' +
         '<span class="step-ms">' + Math.round(call.ms || 0) + ' ms</span>' +
       '</div>' +
       '<div class="step-detail">' +

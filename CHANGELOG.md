@@ -17,6 +17,14 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   the prompt.
 
 ### Changed
+- **Radiologist-facing UI cleanup (2026-12-15).** Removed technical clutter from
+  the primary screens: Worklist hides DICOM UIDs, data-class jargon, bulk
+  controls until selection, and collapses NIfTI research import; Study hides
+  UIDs/governance badges and run/evidence links under Study details, hides
+  irrelevant slice/plane/time/Cine controls on radiographs, hides dead OHIF
+  links when no viewer is configured, moves read-method files behind a folded
+  option with no filesystem paths, and humanizes agent step names/details.
+  Reviewer identity and version moved from the sidebar to Settings.
 - **Fix desktop reopen crash on Wayland (2026-12-15).** Forcing XWayland made
   Electron's GPU process SIGSEGV in Mesa gallium on open. The Linux shell is
   Wayland-native again; minimize now hides to the launcher (restored on reopen
