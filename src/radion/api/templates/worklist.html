@@ -160,7 +160,7 @@
         <td data-label="Select" class="bulk-cell"><input type="checkbox" class="bulk-check" value="{{ row.study_uid }}" aria-label="Select study {{ row.study_uid }}"></td>
         <td data-label="Study">
           <a href="/studies/{{ row.study_uid }}"><strong>{{ row.description or "Unnamed study" }}</strong></a>
-          <br><span class="note">{{ row.modality or "Unknown modality" }}{% if row.body_region %} · {{ row.body_region }}{% endif %}{% if row.study_date %} · {{ row.study_date[:10] }}{% endif %}</span>
+          <br><span class="note">{{ row.modality or "Unknown modality" }}{% if row.body_region %} · {{ row.body_region }}{% endif %}{% if row.study_date %} · {{ row.study_date.strftime("%Y-%m-%d") if row.study_date.strftime is defined else row.study_date }}{% endif %}</span>
         </td>
         <td data-label="Status" class="note">
           {{ "Ready" if row.bundle_id else "Not analysed" }}
