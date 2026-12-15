@@ -5,12 +5,22 @@ import { createInterface } from "node:readline";
 
 let runtime: ChildProcessWithoutNullStreams | undefined;
 let quitting = false;
+if (process.platform === "linux") {
+  // Electron's native Wayland window-state calls (minimize/maximize) can hit a
+  // Chromium SIGTRAP on Hyprland. Running the desktop shell through XWayland
+  // keeps the custom titlebar controls and window geometry stable.
+  app.commandLine.appendSwitch("ozone-platform", "x11");
+}
+
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
-  if (window?.isMinimized()) window.restore();
-  window?.focus();
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  window.moveTop();
 });
 
 function startRuntime(): Promise<URL> {
