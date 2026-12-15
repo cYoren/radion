@@ -476,7 +476,10 @@ details[open] summary { margin-bottom: 8px; }
     var wmax = document.getElementById("win-max");
     var wclose = document.getElementById("win-close");
     if (wmin) wmin.addEventListener("click", function(){ window.radionDesktop.minimize(); });
-    if (wmax) wmax.addEventListener("click", function(){ window.radionDesktop.toggleMaximize(); });
+    if (wmax) {
+      if (/Linux/i.test(navigator.platform || "")) wmax.hidden = true;
+      wmax.addEventListener("click", function(){ window.radionDesktop.toggleMaximize(); });
+    }
     if (wclose) wclose.addEventListener("click", function(){ window.radionDesktop.close(); });
   }
 })();

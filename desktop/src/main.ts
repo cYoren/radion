@@ -6,13 +6,6 @@ import { createInterface } from "node:readline";
 
 let runtime: ChildProcessWithoutNullStreams | undefined;
 let quitting = false;
-if (process.platform === "linux") {
-  // Electron's native Wayland window-state calls (minimize/maximize) can hit a
-  // Chromium SIGTRAP on Hyprland. Running the desktop shell through XWayland
-  // keeps the custom titlebar controls and window geometry stable.
-  app.commandLine.appendSwitch("ozone-platform", "x11");
-}
-
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 app.on("second-instance", () => {
@@ -22,6 +15,7 @@ app.on("second-instance", () => {
   window.show();
   window.focus();
   window.moveTop();
+  app.focus({ steal: true });
 });
 
 function startRuntime(): Promise<URL> {
@@ -115,11 +109,18 @@ async function createWindow() {
 }
 
 ipcMain.on("window:minimize", (event) => {
-  BrowserWindow.fromWebContents(event.sender)?.minimize();
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window) return;
+  // On Wayland, Electron's native minimize/maximize can hit Chromium crashes
+  // (SIGTRAP on Hyprland). Hide to the launcher instead; reopening from the dock
+  // goes through second-instance and shows the same window again.
+  if (process.platform === "linux") window.hide();
+  else window.minimize();
 });
 ipcMain.on("window:toggle-maximize", (event) => {
   const window = BrowserWindow.fromWebContents(event.sender);
   if (!window) return;
+  if (process.platform === "linux") return;
   if (window.isMaximized()) window.unmaximize();
   else window.maximize();
 });
