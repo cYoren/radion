@@ -98,7 +98,10 @@ TARGETS = {
         pg_url=_ZONKY + "embedded-postgres-binaries-linux-amd64/17.12.0/"
         "embedded-postgres-binaries-linux-amd64-17.12.0.jar",
         pg_sha256="7a8951dc117490f2d4161600836c8b1055306aff86e0a472aad55457651e5cbd",
-        uv_platform="x86_64-unknown-linux-gnu",
+        # The locked pylibjpeg wheels need manylinux_2_31/2_34; uv's generic
+        # "unknown-linux-gnu" tag selects the sdist and builds a host-glibc
+        # wheel that is rejected by --target.
+        uv_platform="x86_64-manylinux_2_34",
     ),
 }
 
