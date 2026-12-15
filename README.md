@@ -268,11 +268,14 @@ radion serve --with-worker                     # http://localhost:8811
 
 `python tools/bundle.py --target windows-x86_64|macos-arm64|linux-x86_64` builds
 one download per OS in `dist/`. The radiologist unzips it and double-clicks
-`Radion.cmd` (Windows), `Radion.app` (macOS) or `radion` (Linux): the bundled
-Postgres starts, the worklist opens, and dropped exams are analysed. Data lives
-in `%LOCALAPPDATA%\radion`, `~/Library/Application Support/radion` or
-`~/.local/share/radion`. Before any link is published, `docs/DESKTOP-RELEASE.md`
-is run on clean machines.
+`Radion.cmd` (Windows), `Radion.app` (macOS) or `radion` (Linux Electron app):
+the bundled Postgres starts, the Worklist opens, and dropped exams are analysed.
+Data lives in `%LOCALAPPDATA%\radion`, `~/Library/Application Support/radion` or
+`~/.local/share/radion`. On Linux the desktop app is built into
+`dist/radion-linux-x86_64/` (Electron shell, no browser chrome or top bar) and
+`scripts/install-desktop-linux.sh` installs it under
+`~/.local/share/radion-desktop` with an app-launcher entry and icon. Before any
+link is published, `docs/DESKTOP-RELEASE.md` is run on clean machines.
 
 ### Reading on one machine: `serve --with-worker`
 

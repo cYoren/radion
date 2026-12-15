@@ -17,6 +17,11 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   the prompt.
 
 ### Changed
+- **Installed Electron app shell (2026-12-15).** The Linux bundle now builds the
+  actual Electron desktop application (frameless window with integrated window
+  controls, sidebar navigation, no browser-style top bar), ships a refreshed
+  logo/icon, and includes `scripts/install-desktop-linux.sh` to install it in
+  the user's app launcher. Data stays in the desktop data root.
 - **Radiologist-first shell and in-app provider setup (2026-12-15).** Primary
   navigation is now Worklist + Settings; Research, Agent runs, Connect, Plugins
   and the benchmark Scorecard move into a collapsed Advanced and research
