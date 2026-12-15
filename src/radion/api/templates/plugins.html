@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}radion: Plugins{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Plugins</h1>
+  <p class="sub">Every registered tool, what it declares about itself, whether it is healthy, and
+  where it came from. A tool is a package: adding one is a wheel in the plugins folder and a
+  restart, never a change to this repository.</p>
+</div>
+
+<dl class="stats">
+  <div><dt>Tools registered</dt><dd>{{ tools|length }}</dd></div>
+  <div><dt>From plugins</dt><dd>{{ plugin_count }}</dd></div>
+  <div><dt>Unhealthy or refused</dt><dd>{{ failures|length }}</dd></div>
+</dl>
+
+<section class="section">
+  <div class="section-head"><h2>Registered tools</h2>
+    <span class="note">Health is a live <span class="mono">healthcheck()</span> on this process, not a stored value.</span>
+  </div>
+  {% if tools %}
+  <div class="table-wrap">
+  <table class="stack">
+    <caption class="sr-only">Registered tools with manifest facts, health and origin</caption>
+    <thead>
+      <tr>
+        <th>Tool</th>
+        <th>Version</th>
+        <th>Code licence</th>
+        <th>Weights licence</th>
+        <th>Maturity</th>
+        <th>Health</th>
+        <th>Origin</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for tool in tools %}
+      {% set m = tool.manifest %}
+      <tr>
+        <td data-label="Tool"><span class="mono">{{ m.id }}</span>
+          <br><span class="note">{{ m.name }}</span></td>
+        <td data-label="Version" class="mono">{{ m.version }}</td>
+        <td data-label="Code licence">{{ m.code_license }}</td>
+        <td data-label="Weights licence">
+          {% if m.weights_license %}{{ m.weights_license }}
+          {% else %}<span class="note">not declared</span>{% endif %}
+        </td>
+        <td data-label="Maturity"><span class="badge">{{ m.maturity.value }}</span></td>
+        <td data-label="Health">
+          {% if tool.health %}
+            {% if tool.health.status.value == "ok" %}
+            <span class="state state--ok">ok</span>
+            {% elif tool.health.status.value == "degraded" %}
+            <span class="tool-status tool-status--degraded">degraded</span>
+            {% else %}
+            <span class="tool-status tool-status--unavailable">unavailable</span>
+            {% endif %}
+            {% if tool.health.detail %}<br><span class="note">{{ tool.health.detail }}</span>{% endif %}
+          {% else %}
+          <span class="state state--muted">not checked</span>
+          {% endif %}
+        </td>
+        <td data-label="Origin">
+          {% if tool.is_plugin %}<span class="badge badge--accent">plugin</span>
+          {% elif tool.origin.startswith("entry-point") %}<span class="badge badge--restricted">installed</span>
+          {% else %}<span class="badge">builtin</span>{% endif %}
+          {% if tool.origin != "builtin" %}<br><span class="note mono">{{ tool.origin }}</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty"><p class="note">No tools are registered. That is a broken install, not an empty shelf.</p></div>
+  {% endif %}
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>Plugins folder</h2></div>
+  <dl class="facts">
+    <div><dt>Path</dt><dd class="mono">{{ plugins_dir }}</dd></div>
+    <div><dt>Unpacked</dt><dd>
+      {% if installed %}{% for plugin in installed %}{{ plugin.name }} {{ plugin.version }}
+      <span class="note mono">({{ plugin.entry_points|join(", ") }})</span>{% if not loop.last %}; {% endif %}{% endfor %}
+      {% else %}<span class="note">nothing installed yet</span>{% endif %}
+    </dd></div>
+  </dl>
+  {% if failures %}
+  <div class="note-well" style="margin-top:16px">
+    <h3>Could not load</h3>
+    {% for path, error in failures.items() %}
+    <p><span class="mono">{{ path }}</span><br><span class="conflict">{{ error }}</span></p>
+    {% endfor %}
+    <p class="note">A broken plugin is recorded and skipped. It never stops the console from starting.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>Install a plugin</h2></div>
+  <p>A plugin is a wheel whose <span class="mono">dist-info</span> declares a
+  <span class="mono">radion.tools</span> entry point. There is no pip in the desktop bundle and no
+  network needed: the wheel is unpacked into its own folder and read back at startup.</p>
+<pre><code>radion plugin add dist/radion_tool_example-0.1.0-py3-none-any.whl
+radion plugin list
+radion plugin remove radion-tool-example</code></pre>
+  <p class="note">Or drop the <span class="mono">.whl</span> straight into
+  <span class="mono">{{ plugins_dir }}</span> and restart radion. A wheel whose metadata declares
+  no <span class="mono">radion.tools</span> entry point is refused, with the reason, and nothing is
+  extracted.</p>
+  <p class="link-row">
+    <a href="/api/v1/tools">Tool API</a>
+    <a href="/healthz/detail">Health detail</a>
+  </p>
+</section>
+
+{% endblock %}

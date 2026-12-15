@@ -1,0 +1,22 @@
+# Prices for the cost-per-task column of the benchmark. USD per million tokens.
+#
+# Rules (docs/BENCH-V2.md):
+#   * every priced entry names its source and the date it was checked;
+#   * a model that is not listed here has NO price, and its cost is shown as
+#     "unpriced", never as zero: a wrong zero reads as "free";
+#   * nothing in this file is fetched at run time. Update it by hand from the
+#     provider's own price page, and bump `checked`.
+version: 1
+
+# Subjects that run on this machine with no provider. Their cost is genuinely zero.
+local:
+  - scripted
+  - oracle
+  - standin-eyeball
+  - standin-operator
+
+# "provider/model": {usd_per_mtok_in, usd_per_mtok_out, source, checked}
+# Left empty on purpose: this build was made without access to a price page, and
+# a remembered price is not a source. Fill an entry before the first paid run;
+# `radion bench estimate-cost` refuses an unpriced model.
+models: {}

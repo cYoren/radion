@@ -1,0 +1,404 @@
+{% extends "base.html" %}
+{% block title %}radion: Worklist{% endblock %}
+{% block head_extra %}
+.upload-bar {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 16px;
+  margin: 20px 0 8px;
+}
+.dropzone {
+  border: 1px dashed var(--rule-2);
+  border-radius: var(--radius);
+  background: var(--paper-2);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out;
+}
+.dropzone.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.dropzone-copy { min-width: 0; }
+.dropzone-copy strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
+.nifti-box {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper-2);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nifti-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper-2);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bulk-actions #bulk-count { min-width: 84px; }
+.bulk-progress { display: flex; align-items: center; gap: 10px; flex: 1 1 220px; }
+.bulk-track {
+  flex: 1 1 auto;
+  min-width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--rule);
+  overflow: hidden;
+}
+.bulk-fill { height: 100%; width: 0; background: var(--accent); transition: width 220ms ease-out; }
+.bulk-report { flex-basis: 100%; font-size: 12px; }
+.bulk-report ul { margin: 4px 0 0; padding-left: 18px; }
+.bulk-report li { margin: 2px 0; }
+.bulk-cell { width: 1%; white-space: nowrap; }
+.bulk-cell input { margin: 0; }
+@media (max-width: 900px) {
+  .upload-bar { grid-template-columns: 1fr; }
+}
+{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Worklist</h1>
+  <p class="sub">Studies are ordered by most recent analysis or import. Open a study in the reading room to inspect its evidence, verify measurements, or start an agent run.</p>
+</div>
+
+<div class="upload-bar" aria-label="Import exam">
+  <div class="dropzone" id="dicom-dropzone">
+    <div class="dropzone-copy">
+      <strong>Add DICOM folder, .zip archive, or radiograph</strong>
+      <span class="note" id="upload-status">Drop files here or browse. Uploaded exams are marked <code>restricted</code> (ADR 0014) and queued for analysis.</span>
+      {% if data_root %}<span class="note" style="display:block">Stored on this computer in <code>{{ data_root }}</code></span>{% endif %}
+    </div>
+    <div style="display:flex;gap:8px;flex-shrink:0">
+      <input type="file" id="dicom-file-input" multiple accept=".dcm,.zip,.png,.jpg,.jpeg,application/dicom" class="sr-only">
+      <label for="dicom-file-input" class="btn btn--quiet">Select files</label>
+    </div>
+  </div>
+
+  <form class="nifti-box" id="nifti-form">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
+      <strong style="font-size:13.5px">Import NIfTI-1 volume</strong>
+      <span class="note">Requires valid affine &amp; header units</span>
+    </div>
+    <div class="nifti-controls">
+      <input type="file" id="nifti-file" name="file" accept=".nii,.nii.gz,.gz" required style="font-size:12px;max-width:190px">
+      <select id="nifti-modality" name="modality" aria-label="Stated modality">
+        <option value="CT">CT</option>
+        <option value="MR">MR</option>
+        <option value="PT">PT</option>
+      </select>
+      <button type="submit" class="btn btn--sm btn--quiet">Import NIfTI</button>
+    </div>
+  </form>
+</div>
+
+<section class="section">
+{% if rows %}
+  <div class="bulk-bar" id="bulk-bar" aria-label="Bulk actions on the selection">
+    <div class="bulk-actions">
+      <span class="note" id="bulk-count">0 selected</span>
+      <button type="button" class="btn btn--sm" data-bulk-action="analyse">Analyse</button>
+      <button type="button" class="btn btn--sm btn--quiet" data-bulk-action="reanalyse">Re-analyse</button>
+      <button type="button" class="btn btn--sm btn--quiet" data-bulk-action="retry">Retry failed</button>
+      <button type="button" class="btn btn--sm btn--quiet" data-bulk-action="cancel">Cancel</button>
+      <button type="button" class="btn btn--sm btn--quiet" id="bulk-clear">Clear</button>
+    </div>
+    <div class="bulk-progress" id="bulk-progress" hidden>
+      <div class="bulk-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bulk-track"><div class="bulk-fill" id="bulk-fill"></div></div>
+      <span class="note mono" id="bulk-progress-text"></span>
+    </div>
+    <div class="bulk-report" id="bulk-report" aria-live="polite" role="status"></div>
+  </div>
+  <div class="table-wrap">
+  <table class="stack" id="worklist-table">
+    <caption class="sr-only">Studies ordered by recency</caption>
+    <thead>
+      <tr>
+        <th class="bulk-cell"><input type="checkbox" id="bulk-all" aria-label="Select every study on this page"></th>
+        <th>Study</th>
+        <th>Data class</th>
+        <th>Analysis</th>
+        <th>Reading Room</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td data-label="Select" class="bulk-cell"><input type="checkbox" class="bulk-check" value="{{ row.study_uid }}" aria-label="Select study {{ row.study_uid }}"></td>
+        <td data-label="Study">
+          <a href="/studies/{{ row.study_uid }}"><strong>{{ row.description or row.study_uid[:32] }}</strong></a>
+          <br><span class="note mono uid">{{ row.study_uid[:44] }}{% if row.study_uid|length > 44 %}…{% endif %}</span>
+          <br><span class="note">{{ row.modality or "Unknown modality" }}, {{ row.body_region or "unknown region" }}</span>
+        </td>
+        <td data-label="Data class">
+          {% set dc = row.data_class or "restricted" %}
+          <span class="badge {{ 'badge--public' if dc == 'public' else 'badge--restricted' }}">{{ dc }}</span>
+          {% if row.deidentified_by %}<br><span class="note">de-id: {{ row.deidentified_by }}</span>{% endif %}
+          {% if row.from_dicom is sameas false %}<br><span class="note">NIfTI (no PACS SR)</span>{% endif %}
+        </td>
+        <td data-label="Analysis" class="note">
+          {{ "Available" if row.bundle_id else "Not analysed" }}
+          {% if row.failed_tools %}<br><span class="note">Failed: {{ row.failed_tools|join(", ") }}</span>{% endif %}
+        </td>
+        <td data-label="Study actions">
+          <div style="display:flex; flex-wrap:wrap; gap:4px">
+            <a class="btn btn--sm" href="/studies/{{ row.study_uid }}">Open</a>
+            <a class="btn btn--sm btn--quiet" href="/agent-runs?study_uid={{ row.study_uid|urlencode }}">Start a run</a>
+            {% if row.bundle_id %}
+            <a class="btn btn--sm btn--quiet" href="/runs/{{ row.bundle_id }}">Evidence</a>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+{% else %}
+  <div class="empty">
+    <h3>No studies yet</h3>
+    <p class="note">Drop a DICOM folder or zip above, or run <code>./scripts/demo.sh</code> to load the synthetic chest CT phantom and public chest radiographs.</p>
+  </div>
+{% endif %}
+</section>
+
+<script>
+(function(){
+  var dz = document.getElementById("dicom-dropzone");
+  var input = document.getElementById("dicom-file-input");
+  var status = document.getElementById("upload-status");
+
+  function uploadFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    status.textContent = "Uploading and validating " + fileList.length + " file(s)…";
+    var fd = new FormData();
+    for (var i = 0; i < fileList.length; i++) {
+      fd.append("files", fileList[i]);
+    }
+    fd.append("analyse", "true");
+    fetch("/ui/studies/upload", { method: "POST", body: fd })
+      .then(function(r){ return r.json().then(function(b){ return { ok: r.ok, body: b }; }); })
+      .then(function(res){
+        if (!res.ok) {
+          status.textContent = "Upload refused: " + (res.body.detail || JSON.stringify(res.body));
+          return;
+        }
+        status.textContent = "Ingested " + res.body.study_uid + " — opening Reading Room…";
+        window.location.href = "/studies/" + encodeURIComponent(res.body.study_uid);
+      })
+      .catch(function(err){ status.textContent = "Upload failed: " + err; });
+  }
+
+  if (dz && input) {
+    ["dragenter", "dragover"].forEach(function(ev){
+      dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.add("is-dragover"); });
+    });
+    ["dragleave", "drop"].forEach(function(ev){
+      dz.addEventListener(ev, function(e){ e.preventDefault(); dz.classList.remove("is-dragover"); });
+    });
+    dz.addEventListener("drop", function(e){
+      if (e.dataTransfer && e.dataTransfer.files) uploadFiles(e.dataTransfer.files);
+    });
+    input.addEventListener("change", function(){ uploadFiles(input.files); });
+  }
+
+  var niftiForm = document.getElementById("nifti-form");
+  if (niftiForm) {
+    niftiForm.addEventListener("submit", function(e){
+      e.preventDefault();
+      var fileEl = document.getElementById("nifti-file");
+      if (!fileEl.files || !fileEl.files.length) return;
+      status.textContent = "Validating NIfTI affine and spatial units…";
+      var fd = new FormData(niftiForm);
+      fetch("/ui/studies/import-nifti", { method: "POST", body: fd })
+        .then(function(r){ return r.json().then(function(b){ return { ok: r.ok, body: b }; }); })
+        .then(function(res){
+          if (!res.ok) {
+            status.textContent = "NIfTI refused: " + (res.body.detail || JSON.stringify(res.body));
+            return;
+          }
+          window.location.href = "/studies/" + encodeURIComponent(res.body.study_uid);
+        })
+        .catch(function(err){ status.textContent = "NIfTI import failed: " + err; });
+    });
+  }
+})();
+</script>
+
+<script>
+// Bulk actions on the selection. One delegated listener for every row: a page of
+// 500 studies must not mean 500 listeners, and it must not need a build step.
+(function(){
+  var table = document.getElementById("worklist-table");
+  var bar = document.getElementById("bulk-bar");
+  if (!table || !bar) return;
+
+  var selectAll = document.getElementById("bulk-all");
+  var countEl = document.getElementById("bulk-count");
+  var progressEl = document.getElementById("bulk-progress");
+  var trackEl = document.getElementById("bulk-track");
+  var fillEl = document.getElementById("bulk-fill");
+  var progressText = document.getElementById("bulk-progress-text");
+  var reportEl = document.getElementById("bulk-report");
+  var buttons = bar.querySelectorAll("[data-bulk-action]");
+  var timer = null;
+  var pollCount = 0;
+  var MAX_POLLS = 900; // ~15 minutes at one poll per second
+
+  function boxes() { return table.querySelectorAll("input.bulk-check"); }
+  function selected() {
+    return Array.prototype.filter.call(boxes(), function(b){ return b.checked; })
+      .map(function(b){ return b.value; });
+  }
+  function refreshCount() {
+    var n = selected().length;
+    countEl.textContent = n + (n === 1 ? " study selected" : " studies selected");
+    buttons.forEach(function(b){ b.disabled = n === 0; });
+  }
+  function stopPolling() { if (timer) { clearTimeout(timer); timer = null; } }
+  function setText(node, text) { node.textContent = text || ""; }
+  function clearReport() { reportEl.innerHTML = ""; }
+
+  function renderFailures(failed) {
+    if (!failed.length) return;
+    var list = document.createElement("ul");
+    failed.forEach(function(item){
+      var li = document.createElement("li");
+      li.textContent = item.study_uid + " - " + item.reason;
+      list.appendChild(li);
+    });
+    var head = document.createElement("strong");
+    head.textContent = failed.length + " failed:";
+    reportEl.appendChild(head);
+    reportEl.appendChild(list);
+  }
+
+  function readQueue(batchId) {
+    fetch("/ui/worklist/queue?batch_id=" + encodeURIComponent(batchId), {
+      headers: { "Accept": "application/json" }
+    })
+      .then(function(r){ return r.json(); })
+      .then(function(state){
+        if (state.detail) {
+          stopPolling();
+          setText(progressText, "queue read failed: " + state.detail);
+          return;
+        }
+        var progress = state.progress || { finished: 0, total: 0, percent: 0 };
+        var counts = state.counts || {};
+        progressEl.hidden = false;
+        fillEl.style.width = progress.percent + "%";
+        trackEl.setAttribute("aria-valuenow", String(progress.percent));
+        var text = progress.finished + "/" + progress.total + " finished";
+        if (counts.pending || counts.running) {
+          text += " (" + (counts.running || 0) + " running, " + (counts.pending || 0) + " queued)";
+        }
+        setText(progressText, text);
+        clearReport();
+        renderFailures(state.failed || []);
+        var inFlight = (counts.pending || 0) + (counts.running || 0);
+        if (inFlight > 0 && pollCount < MAX_POLLS) {
+          pollCount += 1;
+          timer = setTimeout(function(){ readQueue(batchId); }, 1000);
+        } else {
+          stopPolling();
+          if (inFlight === 0 && progress.finished < progress.total) {
+            setText(progressText, text + ", " + (progress.total - progress.finished) + " not queued");
+          }
+        }
+      })
+      .catch(function(err){
+        stopPolling();
+        setText(progressText, "queue read failed: " + err);
+      });
+  }
+
+  function summarise(result) {
+    var parts = [];
+    Object.keys(result.summary || {}).sort().forEach(function(key){
+      parts.push(result.summary[key] + " " + key.replace(/_/g, " "));
+    });
+    return parts.join(", ");
+  }
+
+  function runAction(action) {
+    var uids = selected();
+    if (!uids.length) return;
+    stopPolling();
+    pollCount = 0;
+    setText(progressText, "sending " + uids.length + " studies...");
+    progressEl.hidden = false;
+    clearReport();
+    buttons.forEach(function(b){ b.disabled = true; });
+    fetch("/ui/worklist/actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ study_uids: uids, action: action })
+    })
+      .then(function(r){ return r.json().then(function(b){ return { ok: r.ok, body: b }; }); })
+      .then(function(res){
+        refreshCount();
+        if (!res.ok) {
+          setText(progressText, action + " refused: " + (res.body.detail || JSON.stringify(res.body)));
+          return;
+        }
+        var report = document.createElement("div");
+        report.textContent = action + ": " + summarise(res.body);
+        reportEl.appendChild(report);
+        readQueue(res.body.batch_id);
+      })
+      .catch(function(err){
+        refreshCount();
+        setText(progressText, action + " failed: " + err);
+      });
+  }
+
+  // One listener covering every checkbox in the table.
+  table.addEventListener("change", function(e){
+    if (!e.target || !e.target.classList.contains("bulk-check")) return;
+    var all = boxes();
+    if (selectAll) selectAll.checked = all.length > 0 && selected().length === all.length;
+    refreshCount();
+  });
+
+  if (selectAll) {
+    selectAll.addEventListener("change", function(){
+      Array.prototype.forEach.call(boxes(), function(b){ b.checked = selectAll.checked; });
+      refreshCount();
+    });
+  }
+
+  // One listener covering every action button.
+  bar.addEventListener("click", function(e){
+    var button = e.target.closest ? e.target.closest("[data-bulk-action]") : null;
+    if (button) {
+      runAction(button.getAttribute("data-bulk-action"));
+      return;
+    }
+    if (e.target && e.target.id === "bulk-clear") {
+      Array.prototype.forEach.call(boxes(), function(b){ b.checked = false; });
+      if (selectAll) selectAll.checked = false;
+      stopPolling();
+      progressEl.hidden = true;
+      clearReport();
+      setText(progressText, "");
+      refreshCount();
+    }
+  });
+
+  refreshCount();
+})();
+</script>
+
+{% endblock %}

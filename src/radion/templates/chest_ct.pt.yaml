@@ -1,0 +1,35 @@
+exam_type: chest_ct
+language: pt
+title: TC de tórax
+sections:
+  - id: technique
+    title: Técnica
+    required_checks:
+      - acquisition
+      - coverage
+      - slice_gap
+    not_checked: A técnica não foi conferida com o registro de aquisição neste rascunho.
+  - id: lungs
+    title: Pulmões e pleura
+    required_checks:
+      - nodules
+      - consolidation
+      - effusion
+      - pneumothorax
+    not_checked: O parênquima pulmonar não foi revisado de forma sistemática neste rascunho.
+  - id: mediastinum
+    title: Mediastino e vasos
+    required_checks:
+      - lymph_nodes
+      - aorta
+      - pulmonary_artery
+    not_checked: As estruturas mediastinais não foram revisadas de forma sistemática neste rascunho.
+  - id: pleura_and_wall
+    title: Pleura e parede torácica
+    required_checks:
+      - pleural_thickening
+      - bone_lesion
+    not_checked: A parede torácica e a pleura não foram revisadas de forma sistemática neste rascunho.
+  - id: impression
+    title: Impressão
+    required_checks: []

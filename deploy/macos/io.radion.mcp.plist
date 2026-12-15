@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  macOS: the MCP server over streamable HTTP, for agent clients that cannot
+  spawn a stdio child (a hosted client, or an app sandboxed away from the CLI).
+  A local client should use `radion mcp --transport stdio` instead: launchd
+  cannot hand a process to another process's pipes.
+  Rendered by deploy/macos/install.sh; requires RADION_API_KEY in the plist's
+  environment (the HTTP transport refuses to start without it).
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.radion.mcp</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__RADION__</string>
+        <string>mcp</string>
+        <string>--transport</string>
+        <string>http</string>
+        <string>--host</string>
+        <string>127.0.0.1</string>
+        <string>--port</string>
+        <string>8812</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__WORKDIR__</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>RADION_WORK_DIR</key>
+        <string>__WORKDIR__</string>
+        <key>__API_KEY_BLOCK__</key>
+        <string>__API_KEY__</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__LOG__/mcp.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG__/mcp.err.log</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>

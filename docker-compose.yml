@@ -1,0 +1,210 @@
+# radion - local-first radiology AI.
+#
+#   docker compose up --build
+#
+# Then:  http://localhost:8100  evidence console + worklist
+#        http://localhost:8101  OHIF (images, SEG, SR)
+#
+# Everything runs on this machine. The only outbound call this stack can make is
+# the narrative LLM, and only if you explicitly enable a remote provider.
+
+name: radion
+
+x-radion-env: &radion-env
+  RADION_DATABASE_URL: postgresql+psycopg://radion:${POSTGRES_PASSWORD:-radion}@db:5432/radion
+  RADION_ARTIFACTS_DIR: /var/lib/radion/artifacts
+  RADION_WORK_DIR: /var/lib/radion/work
+  RADION_INGEST_DIR: /data/inbox
+  RADION_DICOMWEB_URL: http://orthanc:8042/dicom-web
+  # Links rendered into the console must follow the published gateway port.
+  RADION_ORTHANC_URL: http://localhost:${RADION_GATEWAY_PORT:-8100}
+  # The viewer is its own origin: a static SPA cannot share "/" with the console.
+  RADION_VIEWER_URL: http://localhost:${RADION_VIEWER_PORT:-8101}
+  RADION_PUBLIC_BASE_URL: http://localhost:${RADION_GATEWAY_PORT:-8100}
+  RADION_DICOMWEB_USERNAME: ${ORTHANC_USER:-radion}
+  RADION_DICOMWEB_PASSWORD: ${ORTHANC_PASSWORD:-radion}
+  RADION_MCP_ALLOW_WRITES: ${RADION_MCP_ALLOW_WRITES:-true}
+  RADION_DEVICE: ${RADION_DEVICE:-auto}
+  RADION_MAX_TOOLS: ${RADION_MAX_TOOLS:-6}
+  RADION_API_KEY: ${RADION_API_KEY:-}
+  # Optional HTTP Basic password for the evidence console pages. Set it before
+  # publishing the gateway beyond this host: those pages render study data.
+  RADION_CONSOLE_PASSWORD: ${RADION_CONSOLE_PASSWORD:-}
+  RADION_LLM_ENABLED: ${RADION_LLM_ENABLED:-false}
+  RADION_LLM_PROVIDER: ${RADION_LLM_PROVIDER:-none}
+  RADION_LLM_MODEL: ${RADION_LLM_MODEL:-}
+  RADION_LLM_BASE_URL: ${RADION_LLM_BASE_URL:-http://host.docker.internal:11434}
+  RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION: ${RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION:-false}
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: radion
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radion}
+      POSTGRES_DB: radion
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    # Exposed on the host so `pytest` can run against the same database engine
+    # the stack uses (it creates its own radion_test database).
+    ports:
+      # Loopback: the test fixtures connect from the host, nothing else should.
+      - "127.0.0.1:${RADION_DB_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U radion -d radion"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  orthanc:
+    # Orthancteam images are configured by environment, so no credential
+    # placeholders end up in a file in the repository.
+    image: orthancteam/orthanc:26.9.1
+    environment:
+      ORTHANC__NAME: radion-archive
+      ORTHANC__AUTHENTICATION_ENABLED: "true"
+      ORTHANC__REGISTERED_USERS: >-
+        {"${ORTHANC_USER:-radion}": "${ORTHANC_PASSWORD:-radion}"}
+      ORTHANC__REMOTE_ACCESS_ALLOWED: "true"
+      ORTHANC__DICOM_WEB__ENABLE: "true"
+      ORTHANC__DICOM_WEB__STUDIES_METADATA: Full
+      ORTHANC__DICOM_WEB__SERIES_METADATA: Full
+      ORTHANC__DICOM_WEB__ENABLE_WADO: "true"
+      ORTHANC__DICOM_WEB__ENABLE_QIDO: "true"
+      ORTHANC__DICOM_WEB__ENABLE_STOW: "true"
+      ORTHANC__DICOM_AET: RADION
+      ORTHANC__STORAGE_COMPRESSION: "true"
+      ORTHANC__HTTP_TIMEOUT: "60"
+    volumes:
+      - orthanc-db:/var/lib/orthanc/db
+    ports:
+      # The archive holds the actual images, so it stays on the loopback like the
+      # API. A modality that must push into it from another host is a deliberate
+      # edit, with ORTHANC_USER/ORTHANC_PASSWORD changed from the defaults.
+      - "127.0.0.1:${ORTHANC_PORT:-8810}:8042"
+      - "127.0.0.1:4242:4242"   # DICOM C-STORE, for a modality on this machine
+    # No healthcheck: the orthancteam image ships no HTTP client, and installing
+    # one just to probe would add a package to the archive container. Readiness
+    # is reported by our own /healthz (which probes DICOMweb) instead.
+    restart: unless-stopped
+
+  api:
+    build: .
+    # api and worker share one image so they can never drift apart: a worker
+    # running older code than the API is a provenance bug, not a deployment
+    # detail. (Compose tags per-service images by default.)
+    image: ${RADION_IMAGE:-radion:latest}
+    command: ["radion", "serve"]
+    environment:
+      <<: *radion-env
+      # Refuse to start the stack without an API key: /api/* would answer 503
+      # and the MCP service would exit, so fail where the operator can see it.
+      RADION_API_KEY: ${RADION_API_KEY:?set RADION_API_KEY in .env - see .env.example}
+    volumes:
+      - radion-artifacts:/var/lib/radion/artifacts
+      - radion-work:/var/lib/radion/work
+      - radion-inbox:/data/inbox
+      - ./packs:/var/lib/radion/packs:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      orthanc:
+        condition: service_started
+    ports:
+      # Loopback by default. Publishing a PHI surface on every interface is a
+      # deliberate act: change the bind, then set RADION_CONSOLE_PASSWORD.
+      - "127.0.0.1:${RADION_API_PORT:-8811}:8811"
+    restart: unless-stopped
+
+  mcp:
+    build: .
+    image: ${RADION_IMAGE:-radion:latest}
+    command: ["radion", "mcp", "--transport", "http", "--host", "0.0.0.0", "--port", "8812"]
+    environment:
+      <<: *radion-env
+      RADION_API_KEY: ${RADION_API_KEY:?set RADION_API_KEY in .env - the MCP transport requires it}
+    volumes:
+      - radion-artifacts:/var/lib/radion/artifacts
+      - radion-work:/var/lib/radion/work
+      - ./packs:/var/lib/radion/packs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; s=socket.create_connection(('127.0.0.1', 8812), 2); s.close()\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      db:
+        condition: service_healthy
+      orthanc:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${RADION_MCP_PORT:-8812}:8812"
+    restart: unless-stopped
+
+  worker:
+    build: .
+    image: ${RADION_IMAGE:-radion:latest}
+    command: ["radion", "worker"]
+    environment:
+      <<: *radion-env
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"from radion.config import get_settings; from radion.storage.db import Store; assert Store(get_settings().database_url).healthy()\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - radion-artifacts:/var/lib/radion/artifacts
+      - radion-work:/var/lib/radion/work
+      - radion-inbox:/data/inbox
+      - ./packs:/var/lib/radion/packs:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      orthanc:
+        condition: service_started
+      api:
+        condition: service_healthy
+    # Uncomment on a machine with an NVIDIA GPU and the container toolkit:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    restart: unless-stopped
+
+  ohif:
+    image: ohif/app:v3.13.13
+    volumes:
+      - ./deploy/ohif/app-config.js:/usr/share/nginx/html/app-config.js:ro
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.27-alpine
+    environment:
+      ORTHANC_USER: ${ORTHANC_USER:-radion}
+      ORTHANC_PASSWORD: ${ORTHANC_PASSWORD:-radion}
+    entrypoint: ["/bin/sh", "/etc/nginx/radion/entrypoint.sh"]
+    volumes:
+      - ./deploy/nginx/entrypoint.sh:/etc/nginx/radion/entrypoint.sh:ro
+      - ./deploy/nginx/nginx.conf.template:/etc/nginx/radion/nginx.conf.template:ro
+    ports:
+      # The gateway is the entry point for the console and the OHIF viewer. It is
+      # loopback-bound by default; expose it only behind TLS and, for the console,
+      # with RADION_CONSOLE_PASSWORD set.
+      - "127.0.0.1:${RADION_GATEWAY_PORT:-8100}:8080"
+      - "127.0.0.1:${RADION_VIEWER_PORT:-8101}:8081"
+    depends_on:
+      - ohif
+      - orthanc
+      - api
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  orthanc-db:
+  radion-artifacts:
+  radion-work:
+  radion-inbox:

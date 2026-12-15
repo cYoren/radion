@@ -1,0 +1,7 @@
+# radion toolset: functional
+# Paste these names into your harness's include list.
+# 3 tools. `core` is always on; the others are opt-in.
+
+calculate
+measure_histogram
+measure_profile

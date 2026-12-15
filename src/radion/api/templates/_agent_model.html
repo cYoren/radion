@@ -1,0 +1,136 @@
+{# Model picker for the built-in runner (docs/HARNESS-PLAN.md 3.1).
+
+   Included once, inside the reading room's agent panel. It reads the provider
+   catalogue from ``/ui/providers`` and adds ``provider`` + ``model`` to the run
+   this panel posts. What arrives here is ids, labels, kinds and model ids: no
+   key ever reaches the browser, and a remote provider says which opt-in is
+   missing instead of letting the run fail later (ADR 0012/0014). #}
+<style>
+.agent-model-pick { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0 0; font-size: 11.5px; }
+.agent-model-pick select { max-width: 200px; padding: 2px 6px; font-size: 11.5px; }
+.agent-model-note { color: var(--muted); flex: 1 1 100%; min-height: 1em; }
+.agent-model-note[data-state="warn"] { color: var(--urgent); }
+</style>
+<div class="agent-model-pick" id="agent-model-pick" hidden>
+  <select id="agent-provider" aria-label="Provider for the built-in runner"></select>
+  <select id="agent-model" aria-label="Model for the built-in runner"></select>
+  <span class="agent-model-note" id="agent-model-note" role="status"></span>
+</div>
+<script>
+(function () {
+  "use strict";
+  var pick = document.getElementById("agent-model-pick");
+  var form = document.getElementById("agent-run-form");
+  if (!pick || !form) return;
+  var providerEl = document.getElementById("agent-provider");
+  var modelEl = document.getElementById("agent-model");
+  var noteEl = document.getElementById("agent-model-note");
+  var catalog = null;
+
+  function remembered(key) {
+    try { return localStorage.getItem(key) || ""; } catch (e) { return ""; }
+  }
+  function remember(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* private mode */ }
+  }
+  function chosen() {
+    if (!catalog) return null;
+    for (var i = 0; i < catalog.providers.length; i++) {
+      if (catalog.providers[i].id === providerEl.value) return catalog.providers[i];
+    }
+    return null;
+  }
+  function notesFor(provider) {
+    var lines = [];
+    if (provider && provider.opt_in_required) {
+      lines.push(provider.label + " is remote: pixels leave this machine.");
+      if (!catalog.external_transmission) {
+        lines.push("Set RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION=true to allow it (ADR 0012).");
+      } else {
+        lines.push("A restricted study still needs RADION_MCP_ALLOW_RESTRICTED (ADR 0014).");
+      }
+    }
+    (catalog.errors || []).forEach(function (line) { lines.push(line); });
+    return lines.join(" ");
+  }
+  function isWarn(provider) {
+    return (provider && provider.opt_in_required && !catalog.external_transmission)
+      || (catalog.errors || []).length > 0;
+  }
+  function applyProvider() {
+    var provider = chosen();
+    var models = provider ? provider.models || [] : [];
+    var want = remembered("radion_agent_model");
+    if (models.indexOf(want) < 0 && provider && provider.id === catalog.default_provider) {
+      want = catalog.default_model || "";
+    }
+    modelEl.innerHTML = "";
+    models.forEach(function (id) {
+      var option = document.createElement("option");
+      option.value = id;
+      option.textContent = id;
+      modelEl.appendChild(option);
+    });
+    if (models.indexOf(want) >= 0) modelEl.value = want;
+    modelEl.disabled = models.length === 0;
+    noteEl.textContent = notesFor(provider);
+    noteEl.setAttribute("data-state", isWarn(provider) ? "warn" : "");
+    remember("radion_agent_provider", providerEl.value);
+    if (modelEl.value) remember("radion_agent_model", modelEl.value);
+  }
+
+  fetch("/ui/providers", { headers: { "Accept": "application/json" } })
+    .then(function (response) {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    })
+    .then(function (data) {
+      catalog = data;
+      (catalog.providers || []).forEach(function (provider) {
+        var option = document.createElement("option");
+        option.value = provider.id;
+        option.textContent = provider.label + (provider.kind === "remote" ? " — remote" : "");
+        providerEl.appendChild(option);
+      });
+      var rememberedProvider = remembered("radion_agent_provider");
+      var known = (catalog.providers || []).some(function (p) { return p.id === rememberedProvider; });
+      if (known) providerEl.value = rememberedProvider;
+      else if (catalog.default_provider) providerEl.value = catalog.default_provider;
+      pick.hidden = (catalog.providers || []).length === 0;
+      applyProvider();
+    })
+    .catch(function () {
+      pick.hidden = false;
+      noteEl.textContent = "Could not read the provider list from /ui/providers.";
+      noteEl.setAttribute("data-state", "warn");
+    });
+
+  providerEl.addEventListener("change", applyProvider);
+  modelEl.addEventListener("change", function () {
+    remember("radion_agent_model", modelEl.value);
+  });
+
+  // The agent panel builds its own JSON body in study.html, so the picker adds
+  // its two fields to that one request: a one-shot wrapper around fetch,
+  // installed in the capture phase (before the panel's submit handler) and
+  // removed as soon as the call is made. Nothing else in the page changes.
+  document.addEventListener("submit", function (event) {
+    if (event.target !== form || !catalog) return;
+    var original = window.fetch;
+    window.fetch = function (input, init) {
+      window.fetch = original;
+      if (init && typeof init.body === "string" && init.body.indexOf('"agent"') !== -1) {
+        try {
+          var body = JSON.parse(init.body);
+          if (providerEl.value) body.provider = providerEl.value;
+          if (modelEl.value) body.model = modelEl.value;
+          init = Object.assign({}, init, { body: JSON.stringify(body) });
+        } catch (e) { /* leave an unparsable body alone */ }
+      }
+      return original.call(window, input, init);
+    };
+    // A handler that throws before fetching must not leave the wrapper behind.
+    setTimeout(function () { window.fetch = original; }, 0);
+  }, true);
+})();
+</script>

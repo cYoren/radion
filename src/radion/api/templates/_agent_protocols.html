@@ -1,0 +1,172 @@
+{# Read protocols: the list of method files, and the picker for the next run.
+
+   A protocol is a Markdown file with YAML frontmatter (src/radion/protocols/*.md
+   ships the defaults; <data root>/protocols/*.md adds or overrides one by name).
+   This partial owns its own styles and script so the reading room needs one
+   include line and nothing else.
+
+   The list is fetched from /ui/protocols rather than rendered server-side: a
+   radiologist who drops a new file into the folder sees it after Refresh
+   without reloading the study. #}
+<style>
+  .proto-box { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--rule-2); }
+  .proto-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .proto-head label {
+    font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+  }
+  .proto-head button {
+    background: none; border: 1px solid var(--rule); border-radius: 2px; color: var(--muted);
+    font: inherit; font-size: 11px; padding: 2px 7px; cursor: pointer;
+  }
+  .proto-head button:hover { color: var(--ink); border-color: var(--rule-2); }
+  .proto-select-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+  .proto-select-row select { flex: 1; min-width: 0; padding: 3px 6px; font-size: 12px; }
+  .proto-desc { margin: 6px 0 0; font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
+  .proto-list { list-style: none; margin: 6px 0 0; padding: 0; font-size: 11px; color: var(--muted); }
+  .proto-list li { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; }
+  .proto-list .proto-name { font-family: var(--mono); color: var(--ink-2); }
+  .proto-list .proto-src { font-size: 10px; border: 1px solid var(--rule-2); border-radius: 2px; padding: 0 4px; }
+  .proto-list .proto-bad { color: var(--urgent); }
+  .proto-list .proto-over { color: var(--ok); }
+  .proto-dir { margin: 6px 0 0; font-family: var(--mono); font-size: 10px; color: var(--muted); word-break: break-all; }
+</style>
+<section class="proto-box" id="agent-protocols" aria-label="Read protocols">
+  <div class="proto-head">
+    <label for="agent-protocol">Read protocol</label>
+    <button type="button" id="agent-protocol-refresh" title="Re-read the protocols folder">Refresh</button>
+  </div>
+  <div class="proto-select-row">
+    <select id="agent-protocol" aria-label="Read protocol for the next run">
+      <option value="">No protocol (runner instructions only)</option>
+    </select>
+  </div>
+  <p class="proto-desc" id="agent-protocol-desc">
+    A protocol is the method the agent follows. Files live in the folder below; add one, press
+    Refresh, and it is in this list.
+  </p>
+  <ul class="proto-list" id="agent-protocol-list"></ul>
+  <p class="proto-dir" id="agent-protocol-dir"></p>
+  {% if latest_agent_run %}
+  <p class="proto-dir" id="agent-protocol-last">last run used: {{ latest_agent_run.protocol or "no protocol" }}</p>
+  {% endif %}
+</section>
+<script>
+(function () {
+  "use strict";
+  var select = document.getElementById("agent-protocol");
+  var desc = document.getElementById("agent-protocol-desc");
+  var list = document.getElementById("agent-protocol-list");
+  var dirLine = document.getElementById("agent-protocol-dir");
+  var refresh = document.getElementById("agent-protocol-refresh");
+  var storeKey = "radion.readProtocol";
+  var emptyDesc = desc.textContent;
+  var protocols = [];
+
+  function remember(name) {
+    try {
+      if (name) { window.localStorage.setItem(storeKey, name); }
+      else { window.localStorage.removeItem(storeKey); }
+    } catch (err) { /* private mode: the choice just does not persist */ }
+  }
+
+  function remembered() {
+    try { return window.localStorage.getItem(storeKey) || ""; }
+    catch (err) { return ""; }
+  }
+
+  function render(data) {
+    protocols = (data && data.protocols) || [];
+    var wanted = select.value || remembered();
+    select.innerHTML = "";
+    var none = document.createElement("option");
+    none.value = "";
+    none.textContent = "No protocol (runner instructions only)";
+    select.appendChild(none);
+
+    list.innerHTML = "";
+    protocols.forEach(function (p) {
+      if (p.usable) {
+        var option = document.createElement("option");
+        option.value = p.name;
+        option.textContent = p.name + (p.source === "site" ? " (site)" : "");
+        select.appendChild(option);
+      }
+      var item = document.createElement("li");
+      var name = document.createElement("span");
+      name.className = "proto-name" + (p.usable ? "" : " proto-bad");
+      name.textContent = p.name;
+      item.appendChild(name);
+      var src = document.createElement("span");
+      src.className = "proto-src";
+      src.textContent = p.source === "site" ? "site" : "packaged";
+      item.appendChild(src);
+      if (p.overrides) {
+        var over = document.createElement("span");
+        over.className = "proto-over";
+        over.textContent = "overrides packaged";
+        item.appendChild(over);
+      }
+      if (!p.usable) {
+        var bad = document.createElement("span");
+        bad.className = "proto-bad";
+        bad.textContent = p.error || "unreadable";
+        item.appendChild(bad);
+      }
+      list.appendChild(item);
+    });
+
+    if (wanted) { select.value = wanted; }
+    if (select.value !== wanted) {
+      // The remembered protocol is gone (renamed, deleted, or now malformed).
+      select.value = "";
+      remember("");
+    }
+    select.dispatchEvent(new Event("change"));
+    if (data && data.directories) {
+      dirLine.textContent = "site folder: " + data.directories.site;
+      dirLine.title = "packaged defaults: " + data.directories.packaged;
+    }
+  }
+
+  function load() {
+    fetch("/ui/protocols", { headers: { "Accept": "application/json" } })
+      .then(function (r) { return r.json(); })
+      .then(render)
+      .catch(function (err) {
+        list.innerHTML = "";
+        var item = document.createElement("li");
+        item.className = "proto-bad";
+        item.textContent = "could not read the protocols list: " + err;
+        list.appendChild(item);
+      });
+  }
+
+  select.addEventListener("change", function () {
+    var chosen = select.value;
+    var entry = chosen
+      ? protocols.filter(function (p) { return p.name === chosen; })[0]
+      : null;
+    desc.textContent = entry && entry.description ? entry.description : emptyDesc;
+    remember(chosen);
+  });
+
+  refresh.addEventListener("click", load);
+
+  // The run form build its own body; add the chosen protocol to the run request
+  // instead of duplicating that handler here. Only the run POST is touched.
+  var nativeFetch = window.fetch;
+  window.fetch = function (input, init) {
+    try {
+      var url = typeof input === "string" ? input : (input && input.url) || "";
+      if (init && init.method === "POST" && /\/ui\/studies\/[^/]+\/runs$/.test(url)) {
+        var body = init.body ? JSON.parse(init.body) : {};
+        if (select && select.value) { body.protocol = select.value; }
+        init = Object.assign({}, init, { body: JSON.stringify(body) });
+      }
+    } catch (err) { /* a body we cannot read is sent exactly as it was */ }
+    return nativeFetch.call(this, input, init);
+  };
+
+  load();
+})();
+</script>

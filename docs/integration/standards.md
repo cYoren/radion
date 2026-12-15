@@ -1,0 +1,54 @@
+# Standards: what we emit and why
+
+## DICOM SEG
+
+* One object per segment. highdicom's multi-segment path requires hand-built
+  plane positions when frames are omitted or segments are combined - precisely
+  where geometry bugs hide. One segment per object keeps the frame-to-instance
+  mapping 1:1 and verifiable.
+* `SegmentationType=BINARY`, `CompletionFlag=COMPLETE`,
+  `VerificationFlag=UNVERIFIED`.
+* `SegmentedPropertyCategoryCodeSequence` / `SegmentedPropertyTypeCodeSequence`
+  from DICOM PS3.16 CID 7150 / 7191 (e.g. `91723000` Anatomical Structure for a
+  lung, `49755003` Morphologically Abnormal Structure for a nodule).
+* Algorithm identification: family `123110` (DICOM "Artificial Intelligence")
+  plus name and version.
+* `ReferencedSeriesSequence` with all source instances - without it, OHIF cannot
+  hydrate the SEG.
+
+**No tracking UIDs yet.** DICOM requires `tracking_id` and `tracking_uid`
+together; we emit neither rather than a fake pair, because longitudinal linkage
+needs a prior-study policy (ADR 0010).
+
+## DICOM SR (TID 1500)
+
+Root `(126000, DCM)` "Imaging Measurement Report", because that is the only SR
+shape OHIF renders as measurements. Per measurement group:
+
+* tracking identifier (text form; no UID yet),
+* finding type (SNOMED CT) and finding site (+ laterality `7771000` / `24028007`),
+* algorithm name/version/family,
+* measurements with UCUM units and a derivation code where one exists,
+* source image references.
+
+There is no standard TID 1500 item for a probability; we do not invent one.
+Calibrated probabilities live in the JSON evidence bundle and the SEG
+algorithm context.
+
+## Coding systems
+
+* SNOMED CT for findings and anatomy, DICOM (DCM) for measurement concepts and
+  SR/SEG machinery, UCUM for units.
+* Our own concepts (emphysema severity bucket, "nodule candidate") are in the
+  `LOCAL` namespace with codes like `radion.emphysema.severity` - visibly not
+  SNOMED.
+* Every code in `src/radion/data/concepts.json` was verified at generation time
+  against pydicom's PS3.16 vocabulary or `tx.fhir.org`; regenerate with
+  `python tools/build_concepts.py`, check with `radion verify`.
+
+## What we deliberately do not emit
+
+* No AIM (archive-specific), no proprietary JSON.
+* No Private tags carrying our internal state.
+* No burned-in annotations.
+* No probability values dressed up as standard measurements.

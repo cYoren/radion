@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}Agent runs · Radion{% endblock %}
+{% block main_class %}main--workstation{% endblock %}
+{% block wrap_class %}run-shell{% endblock %}
+{% block head_extra %}
+{% include "agent_runs.css" %}
+{% endblock %}
+{% block content %}
+<div class="run-workspace" id="run-workspace" data-run-id="{{ run_id or '' }}">
+  <aside class="runs-sidebar">
+    <nav aria-label="Run list">
+    <header>
+      <div class="run-sidebar-title">
+        <h1>Agent runs</h1>
+        <a class="run-icon-button" href="/agent-runs?new=1" id="new-agent-run" aria-label="New run" title="New run">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </a>
+      </div>
+      <button type="button" class="run-search-trigger" id="run-search-trigger" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <span>Search runs</span><kbd id="run-search-shortcut">Ctrl K</kbd>
+      </button>
+    </header>
+    <p class="run-sidebar-section note" id="run-list-empty">Loading runs…</p>
+    {% for key, label in [("approval", "Needs approval"), ("active", "Running"), ("history", "Recent runs")] %}
+    <section class="run-sidebar-section" data-group="{{ key }}" aria-labelledby="run-group-{{ key }}" hidden>
+      <h2 id="run-group-{{ key }}">{{ label }}</h2>
+      <ul></ul>
+    </section>
+    {% endfor %}
+    </nav>
+  </aside>
+  <div class="run-content">
+    <p id="workspace-status" class="note" role="status"></p>
+    {% if composing %}
+    <div class="run-compose-page">
+    <h2>New run</h2>
+    {% if study %}
+    <p><a href="/studies/{{ study.study_uid|urlencode }}">{{ study.description or study.study_uid }}</a> · {{ study.modality or "Unknown modality" }}</p>
+    <p class="note mono">{{ study.study_uid }}</p>
+    {% elif not studies %}
+    <p>Import a study in the <a href="/worklist">Worklist</a> to start a run.</p>
+    {% endif %}
+    {% if study or studies %}
+    <form class="run-form" id="start-run" data-study="{{ study.study_uid if study else '' }}">
+      {% if not study %}
+      <label for="run-source-study">Study</label>
+      <select id="run-source-study" name="study_uid" required>
+        <option value="">Select a recent study</option>
+        {% for row in studies %}
+        <option value="{{ row.study_uid }}">{{ row.description or 'Study' }} · {{ row.modality or 'Unknown modality' }}{% if row.study_date %} · {{ row.study_date }}{% endif %} · …{{ row.study_uid[-8:] }}</option>
+        {% endfor %}
+      </select>
+      <p class="note">Looking for an older study? <a href="/worklist">Open Worklist</a>.</p>
+      {% endif %}
+      <div class="run-composer">
+      <label for="run-request" class="sr-only">Read instructions</label>
+      <textarea id="run-request" name="request" rows="4" placeholder="What should the agent review?" required>Full systematic read</textarea>
+      <div class="run-composer-tools">
+      <div>
+      <label for="run-agent">Agent</label>
+      <select id="run-agent" name="agent">
+        <option value="scripted">Scripted read</option>
+        {% if legacy_model %}<option value="runner">Configured model · {{ legacy_model }}</option>{% endif %}
+        {% for provider in providers.providers if provider.local or providers.external_transmission %}
+        <optgroup label="{{ provider.label }}{{ ' (external)' if not provider.local else '' }}">
+          {% for model in provider.models %}
+          <option value="runner" data-provider="{{ provider.id }}" data-model="{{ model }}">{{ model }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+      </div>
+      <div id="run-protocol-field" hidden>
+      <label for="run-protocol">Read protocol</label>
+      <select id="run-protocol" name="protocol">
+        <option value="">Agent default</option>
+        {% for protocol in protocols if protocol.usable %}<option value="{{ protocol.name }}">{{ protocol.title or protocol.name }}</option>{% endfor %}
+      </select>
+      </div>
+      <button class="btn" type="submit">Start run</button>
+      </div>
+      </div>
+      <p id="start-error" role="alert"></p>
+    </form>
+    {% endif %}
+    </div>
+    {% elif run_id %}
+    <section id="run-detail" hidden>
+      <header class="run-toolbar">
+      <div>
+        <h2 id="run-study"></h2>
+        <p id="run-state" class="note" role="status"></p>
+      </div>
+      <div class="run-actions">
+        <button class="btn btn--sm btn--quiet" type="button" id="run-evidence-toggle" aria-controls="run-evidence" aria-expanded="true">Evidence</button>
+        <a class="btn btn--sm btn--quiet" id="run-replay">Replay trace</a>
+        <button class="btn btn--sm btn--quiet" id="run-cancel" type="button" hidden>Stop run</button>
+      </div>
+      </header>
+      <div class="run-columns">
+        <section class="run-thread" aria-labelledby="run-activity-heading">
+          <p id="run-action-error" role="alert"></p>
+          <p id="run-request-summary" class="run-message"></p>
+          <p class="note" id="run-note" hidden></p>
+          <h3 id="run-activity-heading">Activity</h3>
+          <div class="run-approval" id="run-approval" hidden>
+            <h4>Approval required</h4>
+            <p id="run-approval-summary"></p>
+            <p id="run-approval-scope" class="note"></p>
+            <div class="run-actions">
+              <button class="btn btn--sm" id="run-approve" type="button">Approve</button>
+              <button class="btn btn--sm btn--quiet" id="run-deny" type="button">Deny</button>
+            </div>
+          </div>
+          <p class="note" id="run-no-activity">No activity recorded yet.</p>
+          <ol class="run-activity" id="run-activity"></ol>
+        </section>
+        <aside class="run-evidence" id="run-evidence" aria-labelledby="run-evidence-heading">
+          <h3 id="run-evidence-heading">Study and evidence</h3>
+          {% if study_context %}
+          <p>{{ [study_context.modality, study_context.body_region, study_context.study_date]|select|join(' · ') }}</p>
+          {% endif %}
+          <p id="run-study-uid" class="note mono"></p>
+          <a id="run-reading-room">Open Reading Room</a>
+          <h4>Recorded images</h4>
+          <p class="note" id="run-no-image">No image recorded yet.</p>
+          <figure class="run-image" id="run-image" hidden>
+            <a id="run-image-link" target="_blank" rel="noopener"><img id="run-image-preview" alt=""></a>
+            <figcaption class="note" id="run-image-caption"></figcaption>
+          </figure>
+          <h4>Agent findings</h4>
+          <p class="note" id="run-no-findings">No findings recorded.</p>
+          <ul id="run-findings"></ul>
+        </aside>
+      </div>
+    </section>
+    {% else %}
+    <div class="run-compose-page">
+      <h2>Review a study with an agent</h2>
+      <p>Start a run or pick up an existing read from the sidebar.</p>
+      <a class="btn" href="/agent-runs?new=1">New run</a>
+    </div>
+    {% endif %}
+    <noscript>Enable JavaScript to start and supervise runs from this workspace.</noscript>
+  </div>
+  <dialog id="run-search" class="run-palette" aria-labelledby="run-search-title">
+    <div class="run-palette-top">
+      <label for="run-search-query" id="run-search-title" class="sr-only">Search runs and commands</label>
+      <input id="run-search-query" type="search" placeholder="Search runs and commands…" maxlength="160" autofocus aria-controls="run-search-results" aria-describedby="run-search-status">
+      <button type="button" id="run-search-close" class="run-icon-button" aria-label="Close search">×</button>
+    </div>
+    <p id="run-search-status" class="note" role="status"></p>
+    <p id="run-search-highlight" class="sr-only" aria-live="polite"></p>
+    <ul id="run-search-results" aria-label="Search results"></ul>
+  </dialog>
+</div>
+<script>{% include "agent_runs.js" %}</script>
+<script>{% include "agent_run_palette.js" %}</script>
+{% endblock %}

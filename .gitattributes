@@ -1,0 +1,20 @@
+# Line endings, so a Windows checkout with core.autocrlf=true does not rewrite
+# the tree. Every text file is LF in the index and stays LF in the working tree;
+# the PowerShell and batch scripts that only Windows runs are the exception,
+# because cmd.exe and some editors expect CRLF.
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary: never converted, never diffed as text.
+*.dcm binary
+*.npz binary
+*.nii binary
+*.nii.gz binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.woff2 binary

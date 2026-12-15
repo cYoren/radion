@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  macOS: the background analysis worker as a per-user launchd agent.
+  Rendered by deploy/macos/install.sh. `radion worker --stop` writes the stop
+  file the loop honours, so `launchctl unload` and a polite "finish this job
+  first" are both available.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.radion.worker</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__RADION__</string>
+        <string>worker</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__WORKDIR__</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>RADION_WORK_DIR</key>
+        <string>__WORKDIR__</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__LOG__/worker.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG__/worker.err.log</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

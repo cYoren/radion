@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}radion: {{ finding.concept.display }}{% endblock %}
+{% block content %}
+
+<p class="back"><a href="/runs/{{ run.bundle_id }}">Back to report</a></p>
+
+<div class="page-head">
+  <h1>{{ finding.concept.display }}{% if finding.laterality not in ("n/a", "unspecified") %}<span class="note">, {{ finding.laterality }}</span>{% endif %}</h1>
+  <p class="sub">
+    <span class="state {{ 'state--present' if finding.presence == 'present' else 'state--muted' }}">{{ finding.presence }}</span>
+    <span class="grade" aria-label="evidence grade {{ finding.grade }}">{{ finding.grade }}</span>
+    {% if finding.status == "conflicting" %}<span class="conflict">Tools disagree</span>{% endif %}
+  </p>
+</div>
+
+<section class="section">
+  <div class="section-head"><h2>Why the system produced this</h2></div>
+  <p>{{ finding.grade_rationale }}</p>
+  <p class="note">
+    Consolidation: {{ finding.consolidation_method if finding.consolidation_method not in (none, 'none') else 'n/a' }}.
+    {{ finding.observation_ids|length }} supporting observation(s).
+    Consensus:
+    {% if finding.consensus_confidence.value is not none %}
+      {{ finding.consensus_confidence.value }} ({{ finding.consensus_confidence.kind }})
+    {% else %}not quantified{% endif %}.
+    {% if finding.consensus_confidence.interpretation %}<br>{{ finding.consensus_confidence.interpretation }}{% endif %}
+  </p>
+</section>
+
+{% if preview %}
+<div class="split" style="margin-top:40px">
+  <section>
+    <h2>Source image</h2>
+    <div class="imgframe"><img src="{{ preview }}" alt="Source image at a slice the finding covers"></div>
+    <p class="note" style="margin-top:8px">Rendered from the archive at a slice the finding covers.</p>
+  </section>
+  <section>
+    <h2>Where to look</h2>
+    {% if primary and primary.geometry %}
+      <dl class="facts">
+        {% if primary.geometry.voxel %}<div><dt>Voxel</dt><dd class="mono">k={{ primary.geometry.voxel.k }}, j={{ primary.geometry.voxel.j }}, i={{ primary.geometry.voxel.i }}</dd></div>{% endif %}
+        {% if primary.geometry.point %}<div><dt>Patient (LPS mm)</dt><dd class="mono">{{ "%.1f"|format(primary.geometry.point.x) }}, {{ "%.1f"|format(primary.geometry.point.y) }}, {{ "%.1f"|format(primary.geometry.point.z) }}</dd></div>{% endif %}
+        {% if primary.geometry.bbox %}<div><dt>Bounding box</dt><dd class="mono">{{ primary.geometry.bbox.min }} to {{ primary.geometry.bbox.max }}</dd></div>{% endif %}
+        <div><dt>Frame of reference</dt><dd class="mono uid">{{ primary.geometry.frame_of_reference_uid }}</dd></div>
+        <div><dt>Slices spanning</dt><dd class="mono">{{ primary.geometry.instances|length }} instance(s)</dd></div>
+      </dl>
+      <p style="margin-top:16px">
+        <a class="btn btn--quiet" href="{{ viewer_url }}/viewer?StudyInstanceUIDs={{ bundle.study.study_uid }}" target="_blank" rel="noopener">Open in OHIF</a>
+      </p>
+    {% else %}
+      <p class="note">This finding has no pixel-level localisation.</p>
+    {% endif %}
+  </section>
+</div>
+{% endif %}
+
+<section class="section">
+  <div class="section-head"><h2>Evidence chain</h2></div>
+  <ol class="chain">
+  {% for step in trace %}
+    <li>
+      <div class="section-head" style="margin-bottom:12px">
+        <h3 class="mono" style="margin:0">{{ step.concept }}</h3>
+        <span class="state {{ 'state--present' if step.presence == 'present' else 'state--muted' }}">{{ step.presence }}</span>
+        <span class="note mono" style="margin-left:auto">Observation {{ step.observation_id }}</span>
+      </div>
+      <dl class="facts">
+        <div><dt>Confidence</dt><dd>
+          {% if step.confidence.value is not none %}{{ step.confidence.value }}{% else %}—{% endif %}
+          <span class="note">{{ step.confidence.kind }}</span>
+          {% if step.confidence.calibration %}<span class="note">, calibration: {{ step.confidence.calibration }}</span>{% endif %}
+          {% if step.confidence.interpretation %}<br><span class="note">{{ step.confidence.interpretation }}</span>{% endif %}
+        </dd></div>
+        {% for m in step.measurements %}
+          <div><dt>{{ m.concept.display }}</dt><dd class="mono">{{ m.quantity.value }} {{ m.quantity.unit }}
+            {% if m.quantity.uncertainty %}, ± {{ m.quantity.uncertainty }} ({{ m.quantity.uncertainty_kind }}){% endif %}
+            <span class="note">{{ m.quantity.method }}</span></dd></div>
+        {% endfor %}
+        <div><dt>Produced by</dt><dd class="mono">{{ step.tool.id }} at {{ step.tool.version }} <span class="note">({{ step.tool.adapter }})</span></dd></div>
+        <div><dt>Licence</dt><dd class="note">{{ step.tool.license }}{% if step.tool.weights_digest %}, weights {{ step.tool.weights_digest[:24] }}…{% endif %}</dd></div>
+        <div><dt>Parameters</dt><dd><details><summary>{{ step.tool.parameters|length }} parameter(s)</summary>
+          <pre>{{ step.tool.parameters|pretty_json }}</pre></details></dd></div>
+        {% if step.mask %}
+          <div><dt>Mask</dt><dd class="mono">Artifact {{ step.mask.artifact_id[:26] }}…, segment {{ step.mask.segment_number }}, {{ step.mask.num_voxels }} voxels</dd></div>
+        {% endif %}
+        <div><dt>Source instances</dt><dd class="mono note">
+          {% for i in step.instances[:4] %}{{ i.sop_instance_uid }}<br>{% endfor %}
+          {% if step.instances|length > 4 %}… {{ step.instances|length }} total{% endif %}
+        </dd></div>
+      </dl>
+    </li>
+  {% endfor %}
+  </ol>
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>All observations of this finding</h2></div>
+  <div class="table-wrap">
+  <table class="stack">
+    <caption class="sr-only">Every observation that supports this finding</caption>
+    <thead><tr><th>Observation</th><th>Tool</th><th>Confidence</th><th>Presence</th><th>Localised</th></tr></thead>
+    <tbody>
+    {% for obs in bundle.observations if obs.id in finding.observation_ids %}
+      <tr>
+        <td data-label="Observation" class="mono note">{{ obs.id }}</td>
+        <td data-label="Tool" class="mono">{{ obs.tool_id }}</td>
+        <td data-label="Confidence">{% if obs.confidence.value is not none %}{{ obs.confidence.value }}{% else %}—{% endif %}
+            <span class="note">{{ obs.confidence.kind }}</span></td>
+        <td data-label="Presence"><span class="state {{ 'state--present' if obs.presence == 'present' else 'state--muted' }}">{{ obs.presence }}</span></td>
+        <td data-label="Localised" class="note">{{ "yes" if obs.geometry and obs.geometry.instances else "no" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+{% endblock %}

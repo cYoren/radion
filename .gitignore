@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+/data/
+dist/
+*.egg-info/
+.coverage
+.hallmark/
+
+# Benchmark: packs are built artefacts, and the private root holds answers.
+/packs/
+/bench-private/
+/var/
+.bundle-cache/
+
+node_modules/

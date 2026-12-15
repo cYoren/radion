@@ -1,0 +1,20 @@
+[project]
+name = "radion-tool-laa910"
+version = "0.1.0"
+description = "Example third-party radion tool: emphysema graded on LAA-910 instead of LAA-950"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = ["radion"]
+
+# This is the entire integration surface. The core discovers the adapter through
+# the entry point; no file in the radion repository is modified.
+[project.entry-points."radion.tools"]
+laa910 = "radion_laa910.adapter:Laa910Adapter"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/radion_laa910"]

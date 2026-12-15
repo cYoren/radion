@@ -1,0 +1,478 @@
+"""Storage, queue and HTTP surface (integration tests; need Postgres)."""
+
+from __future__ import annotations
+
+import base64
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from radion.config import reset_settings_cache
+from radion.storage.db import JobQueue
+
+pytestmark = [pytest.mark.integration, pytest.mark.postgres, pytest.mark.slow]
+
+# ---------------------------------------------------------------------------
+# Store
+# ---------------------------------------------------------------------------
+
+
+def test_store_migrate_is_idempotent(store):
+    store.migrate()
+    store.migrate()
+    assert store.healthy()
+
+
+def test_study_upsert_and_list(store, study_context):
+    store.upsert_study(
+        {
+            "study_uid": study_context.study_uid,
+            "study_date": study_context.meta.study_date,
+            "description": "test study",
+            "modality": "CT",
+            "body_region": "chest",
+            "primary_series_uid": study_context.classification.primary_series_uid,
+            "classification": json.dumps(study_context.classification.model_dump(mode="json")),
+            "series": json.dumps([s.model_dump(mode="json") for s in study_context.meta.series]),
+        }
+    )
+    # Second upsert must not duplicate.
+    store.upsert_study(
+        {
+            "study_uid": study_context.study_uid,
+            "study_date": None,
+            "description": "renamed",
+            "modality": "CT",
+            "body_region": "chest",
+            "primary_series_uid": None,
+            "classification": "{}",
+            "series": "[]",
+        }
+    )
+    studies = [s for s in store.list_studies(200) if s["study_uid"] == study_context.study_uid]
+    assert len(studies) == 1
+    assert studies[0]["description"] == "renamed"
+
+
+def test_run_roundtrip_preserves_evidence(store, analysis_bundle):
+    store.save_run(
+        bundle_id=analysis_bundle.bundle_id,
+        study_uid=analysis_bundle.study.study_uid,
+        pipeline_version=analysis_bundle.pipeline_version,
+        evidence=analysis_bundle.model_dump(mode="json"),
+        report=analysis_bundle.report.model_dump(mode="json"),
+        metrics=analysis_bundle.metrics.model_dump(mode="json"),
+        tool_ids=["tool.a"],
+        content_key=analysis_bundle.bundle_id,
+    )
+    row = store.get_run(analysis_bundle.bundle_id)
+    assert row is not None
+    assert row["evidence"]["bundle_id"] == analysis_bundle.bundle_id
+    assert len(row["evidence"]["findings"]) == len(analysis_bundle.findings)
+    assert row["report"]["impression"]
+
+    # Saving the same bundle twice is a no-op, not a duplicate.
+    store.save_run(
+        bundle_id=analysis_bundle.bundle_id,
+        study_uid=analysis_bundle.study.study_uid,
+        pipeline_version=analysis_bundle.pipeline_version,
+        evidence=analysis_bundle.model_dump(mode="json"),
+        report=None,
+        metrics={},
+        tool_ids=[],
+        content_key="x",
+    )
+    assert store.get_run(analysis_bundle.bundle_id)["report"] is not None
+
+
+def test_audit_log_records_actions(store):
+    store.audit(action="test.action", actor="pytest", study_uid="1.2.3", detail={"k": "v"})
+    rows = store.recent_audit(50)
+    assert any(r["action"] == "test.action" for r in rows)
+
+
+# ---------------------------------------------------------------------------
+# Queue
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def queue(store):
+    # Isolate queue tests.
+    with store.conn() as connection:
+        from sqlalchemy import text
+
+        connection.execute(text("DELETE FROM jobs"))
+    return JobQueue(store, worker_id="pytest-worker")
+
+
+def test_queue_enqueue_is_idempotent(queue):
+    first = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k1")
+    second = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k1")
+    assert first is not None
+    assert second is None
+
+
+def test_queue_claim_and_complete(queue):
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k2")
+    job = queue.claim()
+    assert job is not None
+    assert job["id"] == job_id
+    assert job["attempts"] == 1
+    queue.complete(job_id)
+    assert queue.claim() is None
+    assert queue.stats().get("done") == 1
+
+
+def test_queue_retries_then_fails(queue):
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k3", max_attempts=2)
+    queue.claim()
+    assert queue.fail(job_id, "boom", retry_delay_s=0) == "retrying"
+    queue.claim()
+    assert queue.fail(job_id, "boom again", retry_delay_s=0) == "failed"
+    assert queue.stats().get("failed") == 1
+
+
+def test_queue_reclaims_stale_locks(queue, store):
+    from sqlalchemy import text
+
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k4")
+    claimed = queue.claim()
+    assert claimed["id"] == job_id
+    # Simulate a worker that died holding the lock.
+    with store.conn() as connection:
+        connection.execute(
+            text("UPDATE jobs SET locked_at = now() - interval '2 hours' WHERE id = :id"),
+            {"id": job_id},
+        )
+    other = JobQueue(store, worker_id="second-worker")
+    reclaimed = other.claim(visibility_timeout_s=60)
+    assert reclaimed is not None
+    assert reclaimed["id"] == job_id
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+
+
+def _api_env(monkeypatch, db_url, tmp_path) -> None:
+    """The minimum environment create_app() needs, without an API key."""
+    monkeypatch.setenv("RADION_DATABASE_URL", db_url)
+    monkeypatch.setenv("RADION_ARTIFACTS_DIR", str(tmp_path / "a"))
+    monkeypatch.setenv("RADION_WORK_DIR", str(tmp_path / "w"))
+    monkeypatch.setenv("RADION_INGEST_DIR", str(tmp_path))
+
+
+@pytest.fixture
+def client(monkeypatch, db_url, phantom_dir, tmp_path):
+    monkeypatch.setenv("RADION_DATABASE_URL", db_url)
+    monkeypatch.setenv("RADION_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("RADION_WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setenv("RADION_INGEST_DIR", str(phantom_dir.parent))
+    monkeypatch.setenv("RADION_API_KEY", "test-key")
+    monkeypatch.delenv("RADION_CONSOLE_PASSWORD", raising=False)
+    monkeypatch.setenv("RADION_ORTHANC_URL", "http://archive.invalid")
+    monkeypatch.setenv("RADION_DICOMWEB_URL", "http://127.0.0.1:9/dicom-web")
+    monkeypatch.setenv("RADION_VIEWER_URL", "http://viewer.invalid/viewer")
+    reset_settings_cache()
+    from radion.api.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        test_client.headers.update({"X-API-Key": "test-key"})
+        yield test_client
+    reset_settings_cache()
+
+
+def test_healthz_is_a_bare_liveness_answer(client):
+    response = client.get("/healthz")
+    assert response.status_code == 200
+    # No paths, no upstream endpoints, no workload counters for anonymous callers.
+    assert response.json() == {"status": "ok"}
+
+
+def test_agent_workspace_separates_research_and_scopes_approval(client, store):
+    from radion.bench.ledger import PostgresLedger, new_run_id
+    from radion.bench.models import BenchCall, BenchRun
+
+    ledger = PostgresLedger(store)
+    study_uids = ("1.2.826.0.1.3680043.10.3397.301", "1.2.826.0.1.3680043.10.3397.302")
+    for uid, description in zip(study_uids, ("Chest CT", "Follow-up CT"), strict=True):
+        store.upsert_study({
+            "study_uid": uid, "description": description, "modality": "CT", "study_date": None,
+            "body_region": "chest", "primary_series_uid": None, "classification": "{}", "series": "[]",
+        })
+    waiting = ledger.create_run(BenchRun(
+        run_id=new_run_id(), study_uid=study_uids[0], agent_label="scripted", status="interrupted",
+    ))
+    running = ledger.create_run(BenchRun(
+        run_id=new_run_id(), study_uid=study_uids[1], agent_label="scripted",
+    ))
+    benchmark = ledger.create_run(BenchRun(
+        run_id=new_run_id(), study_uid=study_uids[0], agent_label="scripted", pack_id="research-pack",
+    ))
+    ledger.append_call(BenchCall(
+        run_id=waiting.run_id, seq=1, tool="render_view", args_digest="view", result={"artifact": "view.png"},
+    ))
+    ledger.append_call(BenchCall(
+        run_id=waiting.run_id, seq=2, tool="render_view", args_digest="ask", error_code="permission_pending",
+        result={"checkpoint_id": "approval-2", "toolset": "viewer", "summary": "Render another view"},
+    ))
+    assert waiting.run_id in {run.run_id for run in ledger.workspace_runs(history_limit=0)}
+    assert client.get("/agent-runs", params={"study_uid": study_uids[0]}).status_code == 200
+    composer = client.get("/agent-runs", params={"new": "1"})
+    assert composer.status_code == 200
+    assert 'name="study_uid" required' in composer.text
+    assert "Follow-up CT" in composer.text
+    matches = client.post("/ui/agent-runs/search", json={"q": "cHeSt CT"})
+    assert matches.status_code == 200
+    assert matches.headers["cache-control"] == "no-store"
+    found = {run["run_id"] for run in matches.json()["runs"]}
+    assert waiting.run_id in found
+    assert running.run_id not in found and benchmark.run_id not in found
+    assert client.post("/ui/agent-runs/search", json={"q": "%_"}).json() == {"runs": []}
+    assert client.get("/ui/agent-runs", params={"run_id": benchmark.run_id}).status_code == 404
+    response = client.get("/ui/agent-runs", params={"run_id": waiting.run_id, "cursor": 1})
+    assert response.headers["cache-control"] == "no-store"
+    snapshot = response.json()
+    listed = {run["run_id"]: run for run in snapshot["runs"]}
+    assert benchmark.run_id not in listed
+    assert listed[running.run_id]["study_label"] == "Follow-up CT"
+    assert listed[waiting.run_id]["needs_approval"] is True
+    assert snapshot["selected"]["approval"]["interrupted"] is True
+    assert [call["seq"] for call in snapshot["selected"]["calls"]] == [2]
+    decision = {"run_id": waiting.run_id, "checkpoint_id": "approval-2", "approve": False}
+    assert client.post(f"/ui/studies/{study_uids[1]}/permissions/decision", json=decision).status_code == 404
+    assert client.post(f"/ui/studies/{study_uids[0]}/permissions/decision", json=decision).status_code == 200
+    restored = client.get("/ui/agent-runs", params={"run_id": waiting.run_id}).json()["selected"]
+    assert restored["approval"] is None
+    assert restored["calls"][0]["result"]["view_url"] == "/agent/views/view.png"
+    assert restored["calls"][-1]["tool"] == "approval_consumed"
+    assert waiting.run_id not in {run.run_id for run in ledger.workspace_runs(history_limit=0)}
+    assert ledger.get_run(running.run_id).status == "open"
+
+
+def test_healthz_detail_requires_the_api_key(client):
+    anonymous = TestClient(client.app)
+    assert anonymous.get("/healthz/detail").status_code == 401
+    payload = client.get("/healthz/detail").json()
+    assert payload["database"] is True
+    assert payload["tools"]
+    assert payload["dicomweb"] is False  # deliberately unreachable in this test
+    assert "artifacts_dir" in payload
+
+
+def test_metrics_requires_the_api_key(client):
+    assert TestClient(client.app).get("/metrics").status_code == 401
+    assert client.get("/metrics").status_code == 200
+
+
+def test_tools_endpoint_exposes_licences(client):
+    payload = client.get("/api/v1/tools").json()
+    ids = {tool["id"] for tool in payload["tools"]}
+    assert "radion.nodule-candidates" in ids
+    for tool in payload["tools"]:
+        assert tool["code_license"]
+        assert tool["maturity"] in {"experimental", "research", "clinically_validated"}
+
+
+def test_ingest_refuses_a_path_outside_the_ingest_root(client):
+    import tempfile
+    from pathlib import Path
+
+    outside = Path(tempfile.gettempdir()) / "radion-not-in-the-inbox"
+    response = client.post("/api/v1/studies", json={"source": "directory", "path": str(outside)})
+    assert response.status_code == 400
+    assert "ingest directory" in response.json()["detail"]
+
+
+def test_ingest_and_analyse_a_study(client, phantom_dir):
+    response = client.post(
+        "/api/v1/studies", json={"source": "directory", "path": str(phantom_dir)}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    study_uid = body["study_uid"]
+    assert body["classification"]["body_region"] == "chest"
+
+    analysis = client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert analysis.status_code == 200, analysis.text
+    bundle_id = analysis.json()["bundle_id"]
+
+    run = client.get(f"/api/v1/runs/{bundle_id}")
+    assert run.status_code == 200
+    evidence = run.json()["evidence"]
+    assert evidence["findings"]
+    assert "triage" not in evidence
+
+    report = client.get(f"/api/v1/runs/{bundle_id}/report")
+    assert report.status_code == 200
+    assert report.json()["impression"]
+
+    finding_id = next(f["id"] for f in evidence["findings"] if f["presence"] == "present")
+    trace = client.get(f"/api/v1/runs/{bundle_id}/findings/{finding_id}/trace")
+    assert trace.status_code == 200
+    assert trace.json()["trace"]
+
+    assert client.get(f"/api/v1/runs/{bundle_id}/fhir").status_code == 404
+
+    # Console download links serve the same payloads as the API, behind the
+    # console credential, because an anchor cannot send X-API-Key.
+    evidence_download = client.get(f"/runs/{bundle_id}/evidence.json")
+    assert evidence_download.status_code == 200
+    assert "attachment" in evidence_download.headers["content-disposition"]
+    assert evidence_download.json()["evidence"]["findings"]
+    assert client.get(f"/runs/{bundle_id}/fhir.json").status_code == 404
+
+    # The console pages must render.
+    for path in (
+        "/",
+        f"/studies/{study_uid}",
+        f"/runs/{bundle_id}",
+        f"/runs/{bundle_id}/findings/{finding_id}",
+    ):
+        page = client.get(path)
+        assert page.status_code == 200, path
+        assert "text/html" in page.headers["content-type"]
+
+        # Regression: StudyContext.study_uid is a property and does not survive
+        # JSON serialisation, so the run page rendered an empty viewer link.
+        if path.startswith("/runs/"):
+            assert f"StudyInstanceUIDs={study_uid}" in page.text, (
+                f"viewer link lost the study uid on {path}"
+            )
+
+    # The JSON and HTML worklists both link to the latest analysis.
+    page = client.get("/worklist")
+    assert page.status_code == 200
+    assert study_uid[:44] in page.text
+    assert f'href="/runs/{bundle_id}"' in page.text
+    worklist = client.get("/api/v1/worklist").json()["worklist"]
+    row = next(item for item in worklist if item["study_uid"] == study_uid)
+    assert row["bundle_id"] == bundle_id
+    assert "urgency" not in row and "triage" not in row
+    assert isinstance(row["failed_tools"], list)
+    assert client.get("/heads").status_code == 404
+
+    # The harness page renders, and only content-addressed view names are served.
+    agent = client.get("/agent")
+    assert agent.status_code == 200
+    assert "agent harness" in agent.text.lower()
+    assert client.get("/agent/views/not-a-digest.png").status_code == 404
+
+
+def test_study_page_of_an_unanalysed_study_still_says_how_to_analyse_it(client, phantom_dir, store):
+    # Regression (Codex review, PR #2): the Analyses section sat inside the "has an analysis" guard, so the
+    # empty-state notice and the command to produce the first analysis vanished exactly when they were needed.
+    response = client.post("/api/v1/studies", json={"source": "directory", "path": str(phantom_dir)})
+    assert response.status_code == 200, response.text
+    study_uid = response.json()["study_uid"]
+    # The test database is shared with the other tests, which may already have analysed the same phantom.
+    from sqlalchemy import text
+
+    with store.conn() as connection:
+        connection.execute(text("DELETE FROM analysis_runs WHERE study_uid = :uid"), {"uid": study_uid})
+    page = client.get(f"/studies/{study_uid}")
+    assert page.status_code == 200
+    assert "Analyses" in page.text
+    assert "No analysis yet" in page.text
+    assert f"radion analyse --study-uid {study_uid}" in page.text
+
+
+def test_queue_endpoint_requires_a_valid_uuid_study(client):
+    response = client.post("/api/v1/studies/does-not-exist/analyse", json={})
+    # Queued rather than validated: the worker will fail it visibly.
+    assert response.status_code in (200, 400)
+
+
+def test_api_key_is_enforced_when_configured(monkeypatch, db_url, tmp_path):
+    _api_env(monkeypatch, db_url, tmp_path)
+    monkeypatch.setenv("RADION_API_KEY", "sekret")
+    reset_settings_cache()
+    from radion.api.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        assert test_client.get("/api/v1/tools").status_code == 401
+        assert test_client.get("/api/v1/tools", headers={"X-API-Key": "sekret"}).status_code == 200
+        # Bearer is accepted too: MCP clients and HTTP tooling send it that way.
+        assert (
+            test_client.get("/api/v1/tools", headers={"Authorization": "Bearer sekret"}).status_code
+            == 200
+        )
+        # The console stays reachable on a workstation: no password configured.
+        assert test_client.get("/").status_code == 200
+    reset_settings_cache()
+
+
+def test_api_without_a_configured_key_fails_closed(monkeypatch, db_url, tmp_path):
+    _api_env(monkeypatch, db_url, tmp_path)
+    monkeypatch.setenv("RADION_API_KEY", "")
+    reset_settings_cache()
+    from radion.api.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        # An unset key is a configuration error, not a disabled check.
+        response = test_client.get("/api/v1/tools")
+        assert response.status_code == 503
+        assert "RADION_API_KEY" in response.json()["detail"]
+        # Liveness still answers, so a proxy health check keeps working.
+        assert test_client.get("/healthz").status_code == 200
+    reset_settings_cache()
+
+
+def test_console_password_gates_the_html_pages(monkeypatch, db_url, tmp_path):
+    _api_env(monkeypatch, db_url, tmp_path)
+    monkeypatch.setenv("RADION_API_KEY", "sekret")
+    monkeypatch.setenv("RADION_CONSOLE_PASSWORD", "console-pw")
+    reset_settings_cache()
+    from radion.api.app import create_app
+
+    basic = "Basic " + base64.b64encode(b"radion:console-pw").decode()
+    wrong = "Basic " + base64.b64encode(b"radion:nope").decode()
+    with TestClient(create_app()) as test_client:
+        for path in ("/", "/worklist", "/agent", "/agent-runs", "/ui/agent-runs", "/research", "/settings"):
+            assert test_client.get(path).status_code == 401, path
+            assert test_client.get(path, headers={"Authorization": wrong}).status_code == 401, path
+            assert test_client.get(path, headers={"Authorization": basic}).status_code == 200, path
+        # The challenge tells a browser to ask for credentials.
+        unauthorized = test_client.get("/")
+        assert unauthorized.headers["www-authenticate"].startswith("Basic")
+        assert test_client.post("/ui/agent-runs/search", json={"q": "CT"}).status_code == 401
+        # JSON clients are unaffected: they still use the API key.
+        assert test_client.get("/api/v1/tools", headers={"X-API-Key": "sekret"}).status_code == 200
+    reset_settings_cache()
+
+
+def test_a_non_ascii_header_is_a_mismatch_not_a_crash(monkeypatch, db_url, tmp_path):
+    _api_env(monkeypatch, db_url, tmp_path)
+    monkeypatch.setenv("RADION_API_KEY", "sekret")
+    reset_settings_cache()
+    from radion.api.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        # hmac.compare_digest raises TypeError on non-ASCII str, which turned a
+        # malformed header into a 500 instead of a 401.
+        # Raw bytes: httpx refuses to encode a non-ASCII str header value.
+        response = test_client.get("/api/v1/tools", headers={"X-API-Key": "sëkret".encode()})
+        assert response.status_code == 401
+    reset_settings_cache()
+
+
+def test_console_password_with_non_ascii_characters_still_works(monkeypatch, db_url, tmp_path):
+    _api_env(monkeypatch, db_url, tmp_path)
+    monkeypatch.setenv("RADION_API_KEY", "sekret")
+    monkeypatch.setenv("RADION_CONSOLE_PASSWORD", "sëcret-pässwort")
+    reset_settings_cache()
+    from radion.api.app import create_app
+
+    good = "Basic " + base64.b64encode("radion:sëcret-pässwort".encode()).decode()
+    with TestClient(create_app()) as test_client:
+        assert test_client.get("/", headers={"Authorization": good}).status_code == 200
+        bad = "Basic " + base64.b64encode(b"radion:wrong").decode()
+        assert test_client.get("/", headers={"Authorization": bad}).status_code == 401
+    reset_settings_cache()

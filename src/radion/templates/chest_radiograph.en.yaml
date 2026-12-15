@@ -1,0 +1,40 @@
+exam_type: chest_radiograph
+language: en
+title: Chest radiograph
+sections:
+  - id: technique
+    title: Technique
+    required_checks:
+      - projection
+      - rotation
+      - inspiration
+      - coverage
+    not_checked: Technical adequacy was not assessed in this draft.
+  - id: lungs
+    title: Lungs
+    required_checks:
+      - consolidation
+      - nodule
+      - pneumothorax
+    not_checked: The lungs were not systematically reviewed in this draft.
+  - id: pleura
+    title: Pleura
+    required_checks:
+      - effusion
+      - pleural_thickening
+    not_checked: The pleura was not systematically reviewed in this draft.
+  - id: heart_and_mediastinum
+    title: Heart and mediastinum
+    required_checks:
+      - cardiothoracic_ratio
+      - mediastinal_width
+    not_checked: The heart and mediastinum were not systematically reviewed in this draft.
+  - id: bones_and_soft_tissue
+    title: Bones and soft tissues
+    required_checks:
+      - rib_fracture
+      - soft_tissue
+    not_checked: Bones and soft tissues were not systematically reviewed in this draft.
+  - id: impression
+    title: Impression
+    required_checks: []

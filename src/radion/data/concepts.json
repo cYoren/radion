@@ -1,0 +1,510 @@
+{
+  "generated_at": "2026-11-07",
+  "note": "Frozen concept registry. Regenerate with tools/build_concepts.py. Never edit codes by hand.",
+  "concepts": {
+    "aorta": {
+      "system": "SCT",
+      "code": "15825003",
+      "display": "Aorta",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "anatomy"
+    },
+    "area": {
+      "system": "SCT",
+      "code": "42798000",
+      "display": "Area",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "cross-section"
+    },
+    "cardiomegaly": {
+      "system": "SCT",
+      "code": "8186001",
+      "display": "Cardiomegaly",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "chest imaging findings"
+    },
+    "cm": {
+      "system": "UCUM",
+      "code": "cm",
+      "display": "cm",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "unit"
+    },
+    "cm3": {
+      "system": "UCUM",
+      "code": "cm3",
+      "display": "cubic centimeter",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "unit"
+    },
+    "diameter": {
+      "system": "SCT",
+      "code": "81827009",
+      "display": "Diameter",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "nodule size"
+    },
+    "dimensionless": {
+      "system": "UCUM",
+      "code": "1",
+      "display": "no units",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "unit"
+    },
+    "emphysema_severity": {
+      "system": "LOCAL",
+      "code": "radion.emphysema.severity",
+      "display": "Emphysema severity category",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "grading"
+    },
+    "finding": {
+      "system": "DCM",
+      "code": "121071",
+      "display": "Finding",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "TID 1500"
+    },
+    "ground_glass_opacity": {
+      "system": "SCT",
+      "code": "1217294009",
+      "display": "Ground glass opacity",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "future ILD tools"
+    },
+    "heart": {
+      "system": "SCT",
+      "code": "80891009",
+      "display": "Endo-cardiac",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "anatomy"
+    },
+    "hounsfield_unit": {
+      "system": "UCUM",
+      "code": "[hnsf'U]",
+      "display": "Hounsfield unit",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "unit"
+    },
+    "hu_15th_percentile": {
+      "system": "LOCAL",
+      "code": "radion.hu15",
+      "display": "15th percentile of lung attenuation",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "emphysema quantification"
+    },
+    "laa_910": {
+      "system": "LOCAL",
+      "code": "radion.laa910",
+      "display": "Low-attenuation area below -910 HU",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "emphysema quantification"
+    },
+    "laa_950": {
+      "system": "LOCAL",
+      "code": "radion.laa950",
+      "display": "Low-attenuation area below -950 HU",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "emphysema quantification"
+    },
+    "left_lower_lobe": {
+      "system": "SCT",
+      "code": "41224006",
+      "display": "Structure of lower lobe of left lung",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "lobar analysis"
+    },
+    "left_lung": {
+      "system": "SCT",
+      "code": "44029006",
+      "display": "Left lung structure",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "laterality"
+    },
+    "left_upper_lobe": {
+      "system": "SCT",
+      "code": "44714003",
+      "display": "Structure of upper lobe of left lung (body structure)",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "lobar analysis"
+    },
+    "length": {
+      "system": "SCT",
+      "code": "410668003",
+      "display": "Length",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "distance"
+    },
+    "lobe_of_lung": {
+      "system": "SCT",
+      "code": "31094006",
+      "display": "Lobe of lung",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "lobar analysis"
+    },
+    "lung": {
+      "system": "SCT",
+      "code": "39607008",
+      "display": "Lung",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "ROI / segment"
+    },
+    "lung_consolidation": {
+      "system": "SCT",
+      "code": "95436008",
+      "display": "Lung consolidation",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "chest imaging findings"
+    },
+    "lung_coverage": {
+      "system": "LOCAL",
+      "code": "radion.lung.coverage",
+      "display": "Anatomic coverage of the lungs",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "quality"
+    },
+    "lung_parenchyma": {
+      "system": "SCT",
+      "code": "113255004",
+      "display": "Structure of parenchyma of lung",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "density"
+    },
+    "max_attenuation": {
+      "system": "DCM",
+      "code": "112180",
+      "display": "Maximum Attenuation Coefficient",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "nodule density"
+    },
+    "mean_attenuation": {
+      "system": "DCM",
+      "code": "112181",
+      "display": "Mean Attenuation Coefficient",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "HU statistics"
+    },
+    "mm": {
+      "system": "UCUM",
+      "code": "mm",
+      "display": "mm",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "unit"
+    },
+    "mm3": {
+      "system": "UCUM",
+      "code": "mm3",
+      "display": "cubic millimeter",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "unit"
+    },
+    "nodule_candidate": {
+      "system": "LOCAL",
+      "code": "radion.nodule.candidate",
+      "display": "Nodule candidate (unconfirmed)",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "candidate detection"
+    },
+    "percent": {
+      "system": "UCUM",
+      "code": "%",
+      "display": "Percent",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "unit"
+    },
+    "pleural_effusion": {
+      "system": "SCT",
+      "code": "60046008",
+      "display": "Pleural effusion",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "chest imaging findings"
+    },
+    "pneumothorax": {
+      "system": "SCT",
+      "code": "36118008",
+      "display": "Pneumothorax",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "chest imaging findings"
+    },
+    "pulmonary_artery": {
+      "system": "SCT",
+      "code": "81040000",
+      "display": "Pulmonary artery",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "PE tools"
+    },
+    "pulmonary_emphysema": {
+      "system": "SCT",
+      "code": "87433001",
+      "display": "Pulmonary emphysema",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "density quantification"
+    },
+    "pulmonary_nodule": {
+      "system": "SCT",
+      "code": "786838002",
+      "display": "Nodule of lung",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "core chest CT finding"
+    },
+    "referenced_segment": {
+      "system": "DCM",
+      "code": "121191",
+      "display": "Referenced Segment",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "SR -> SEG link"
+    },
+    "right_lower_lobe": {
+      "system": "SCT",
+      "code": "266005",
+      "display": "Structure of lower lobe of right lung",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "lobar analysis"
+    },
+    "right_lung": {
+      "system": "SCT",
+      "code": "3341006",
+      "display": "Right lung structure",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "laterality"
+    },
+    "right_middle_lobe": {
+      "system": "SCT",
+      "code": "72481006",
+      "display": "Middle lobe of right lung",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "lobar analysis"
+    },
+    "right_upper_lobe": {
+      "system": "SCT",
+      "code": "42400003",
+      "display": "Structure of upper lobe of right lung",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "lobar analysis"
+    },
+    "sd_attenuation": {
+      "system": "DCM",
+      "code": "112183",
+      "display": "Standard Deviation of Attenuation Coefficient",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "heterogeneity"
+    },
+    "second": {
+      "system": "UCUM",
+      "code": "s",
+      "display": "second",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "timing"
+    },
+    "seg_cat_anatomical_structure": {
+      "system": "SCT",
+      "code": "91723000",
+      "display": "Anatomical Structure",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "SEG category"
+    },
+    "seg_cat_morphologically_abnormal": {
+      "system": "SCT",
+      "code": "49755003",
+      "display": "Morphologically Abnormal Structure",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "SEG category"
+    },
+    "seg_cat_tissue": {
+      "system": "SCT",
+      "code": "85756007",
+      "display": "Body tissue structure (body structure)",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "SEG category"
+    },
+    "slice_thickness": {
+      "system": "LOCAL",
+      "code": "radion.slice.thickness",
+      "display": "Reconstructed slice thickness",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "quality"
+    },
+    "solitary_pulmonary_nodule": {
+      "system": "SCT",
+      "code": "427359005",
+      "display": "Solitary nodule of lung",
+      "verified": true,
+      "source": "tx.fhir.org",
+      "verified_at": "2026-11-07",
+      "purpose": "reporting"
+    },
+    "sphericity": {
+      "system": "LOCAL",
+      "code": "radion.sphericity",
+      "display": "Sphericity",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "nodule morphology"
+    },
+    "technical_suitability": {
+      "system": "LOCAL",
+      "code": "radion.technical.suitability",
+      "display": "Technical suitability for 3D analysis",
+      "verified": true,
+      "source": "local",
+      "verified_at": "2026-11-07",
+      "purpose": "quality"
+    },
+    "thoracic_aorta": {
+      "system": "SCT",
+      "code": "113262008",
+      "display": "Thoracic aorta",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "anatomy"
+    },
+    "threshold_attenuation": {
+      "system": "DCM",
+      "code": "112032",
+      "display": "Threshold Attenuation Coefficient",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "-950 HU mask"
+    },
+    "trachea": {
+      "system": "SCT",
+      "code": "44567001",
+      "display": "Trachea",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "anatomy"
+    },
+    "tracking_identifier": {
+      "system": "DCM",
+      "code": "112039",
+      "display": "Tracking Identifier",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "longitudinal tracking"
+    },
+    "vertebra": {
+      "system": "SCT",
+      "code": "51282000",
+      "display": "Bone structure of spine (body structure)",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "anatomy"
+    },
+    "volume": {
+      "system": "SCT",
+      "code": "118565006",
+      "display": "Volume",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "organ/nodule volume"
+    },
+    "voxel_volume_method": {
+      "system": "DCM",
+      "code": "126030",
+      "display": "Sum of segmented voxel method for volume",
+      "verified": true,
+      "source": "pydicom.sr.codedict",
+      "verified_at": "2026-11-07",
+      "purpose": "volume method"
+    }
+  }
+}

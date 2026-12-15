@@ -1,0 +1,43 @@
+# radion toolset: core
+# Paste these names into your harness's include list.
+# 39 tools. `core` is always on; the others are opt-in.
+
+calculate
+check_quality
+classify_series
+draft_report
+edit_mask
+enable_toolset
+export_annotations
+find_extreme
+find_landmarks
+get_acquisition
+get_dose
+get_evidence
+get_job
+get_study
+get_template
+list_calculators
+list_measurements
+list_series
+list_studies
+list_toolsets
+map_point
+measure_angle
+measure_area
+measure_bidimensional
+measure_change
+measure_distance
+measure_histogram
+measure_mask
+measure_probe
+measure_profile
+measure_ratio
+measure_roi
+measure_time_curve
+propose_finding
+render_view
+save_key_image
+segment_region
+segment_shape
+segment_threshold

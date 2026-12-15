@@ -1,0 +1,88 @@
+[project]
+name = "radion"
+version = "0.1.1"
+description = "Local-first, evidence-first radiology AI platform"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "AGPL-3.0-or-later" }
+authors = [{ name = "radion contributors" }]
+
+dependencies = [
+  # web
+  "fastapi==0.168.0",
+  "uvicorn[standard]==0.56.0",
+  "jinja2==3.1.6",
+  "python-multipart==0.0.34",
+  # Report templates and task-pack manifests are YAML by design (docs/TOOL-CONTRACTS.md,
+  # docs/BENCH-SPEC.md). It arrives transitively today, which means a dependency bump
+  # somewhere else could remove it and break the harness at import time.
+  "pyyaml==6.0.4",
+  # domain
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.4",
+  "pydicom==3.0.2",
+  "highdicom==0.29.1",
+  # Pixel-data codecs. Real archives store JPEG-LS / JPEG 2000 / JPEG / RLE;
+  # without these pydicom refuses to decode and every compressed study fails at
+  # ingest. All permissive (MIT / BSD).
+  "pylibjpeg==2.1.0",
+  "pylibjpeg-openjpeg==2.6.0",
+  "pylibjpeg-libjpeg==2.5.0",
+  "pylibjpeg-rle==2.2.0",
+  "pillow==13.0.0",
+  "numpy==2.5.5",
+  "scipy==1.18.1",
+  # data
+  "sqlalchemy==2.1.10",
+  "psycopg[binary]==3.3.10",
+  # clients / telemetry
+  "httpx==0.29.0",
+  "structlog==26.1.0",
+  "prometheus-client==0.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "pytest-cov",
+  "ruff",
+]
+# Heavy, optional inference backends. Never required for the core pipeline.
+models = [
+  "TotalSegmentator>=2.5.0",
+]
+# The MCP server (stdio + streamable HTTP) for agent clients.
+mcp = [
+  "mcp==2.3.0",
+]
+llm = []
+
+[project.scripts]
+radion = "radion.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/radion"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "integration: needs docker services (Postgres, DICOMweb)",
+  "slow: long-running",
+  "network: needs a live network service",
+  "gpu: needs GPU hardware or model weights",
+  "postgres: needs a reachable Postgres service",
+  "flaky: known intermittent test; run separately before changing behavior",
+]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008"]

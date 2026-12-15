@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}radion: Scripted agent{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Scripted agent run</h1>
+  <p class="sub"><span class="mono uid">{{ study_uid }}</span><br>Policy <span class="mono">{{ report.policy if report else "scripted" }}</span>, <a href="/agent">back to the harness</a></p>
+</div>
+
+{% if error %}
+<div class="note-well note-well--strong">
+  The harness could not run on this study: <span class="mono">{{ error }}</span>
+</div>
+{% endif %}
+
+{% if report %}
+<dl class="stats">
+  <div><dt>Grounded claims</dt><dd>{{ report.claims|length }}</dd></div>
+  <div><dt>Tool calls</dt><dd>{{ report.budget.tool_calls }}</dd></div>
+  <div><dt>Wall time</dt><dd>{{ report.budget.wall_time_s }} s</dd></div>
+  <div><dt>Views rendered</dt><dd>{{ report.views|length }}</dd></div>
+</dl>
+
+{% if report.impression %}
+<section class="section">
+  <div class="section-head"><h2>Draft impression</h2></div>
+  <div class="impression">
+    {% for line in report.impression %}<p>{{ line }}</p>{% endfor %}
+  </div>
+  <p class="note" style="margin:16px 0 0">Every line cites a finding, a view and a measurement below.</p>
+</section>
+{% endif %}
+
+{% if report.claims %}
+<section class="section">
+  <div class="section-head"><h2>What the agent looked at</h2></div>
+  <div class="claims">
+    {% for claim in report.claims %}
+    <article class="claim">
+      <img src="/agent/views/{{ claim.view.artifact }}" alt="Crop around {{ claim.concept.display }}">
+      <h3>{{ claim.concept.display }}</h3>
+      <p class="note" style="margin:0 0 12px">
+        Slice {{ claim.view.slice_index }}, window {{ claim.view.window.get("preset", claim.view.window.get("mode")) }},
+        {{ claim.view.scale_bar_mm }} mm bar{% if claim.view.overlay %}, segmentation overlay{% endif %}
+      </p>
+      <dl class="facts">
+        <div><dt>Equivalent diameter</dt><dd><strong class="num">{{ "%.2f"|format(claim.measurement.equivalent_diameter_mm) }} mm</strong></dd></div>
+        <div><dt>Volume</dt><dd class="num">{{ "%.1f"|format(claim.measurement.volume_mm3) }} mm³</dd></div>
+        <div><dt>Voxels</dt><dd class="num">{{ claim.measurement.voxels }}</dd></div>
+        <div><dt>Centroid (mm)</dt><dd class="mono">{% for v in claim.measurement.centroid_mm %}{{ "%.1f"|format(v) }}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>
+        <div><dt>Bounding box (mm)</dt><dd class="mono">{% for v in claim.view.bbox_mm[0] %}{{ "%.1f"|format(v) }}{% if not loop.last %}, {% endif %}{% endfor %} to {% for v in claim.view.bbox_mm[1] %}{{ "%.1f"|format(v) }}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>
+      </dl>
+      <p class="note" style="margin-top:12px">
+        Grounded by {{ claim.grounded_by|join(", ") }}. Not a probability.
+      </p>
+      <p class="note mono" style="margin:0">Finding {{ claim.finding_id }}, observation {{ claim.observation_id }}</p>
+      <p class="note mono" style="margin:0">View {{ claim.view.view_id }}, {{ claim.view.pixel_digest }}</p>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if report.warnings %}
+<section class="section">
+  <div class="section-head"><h2>Notes</h2></div>
+  <ul class="note">{% for warning in report.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% if not report.claims and not error %}
+<section class="section">
+  <div class="empty">
+    <h3>No grounded claim</h3>
+    <p class="note">This study has no present nodule finding with a mask, so the scripted policy had nothing it could measure. That is a valid outcome: the harness does not invent a finding to fill the page.</p>
+  </div>
+</section>
+{% endif %}
+
+{% endif %}
+
+{% endblock %}

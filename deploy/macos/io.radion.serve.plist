@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  macOS: the API and evidence console as a per-user launchd agent.
+
+  Rendered by deploy/macos/install.sh, which substitutes __RADION__, __WORKDIR__
+  and __LOG__. It runs at login because the data belongs to the user, and
+  launchd restarts it if it dies; `launchctl unload` stops it.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.radion.serve</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__RADION__</string>
+        <string>serve</string>
+        <string>--host</string>
+        <string>127.0.0.1</string>
+        <string>--port</string>
+        <string>8811</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__WORKDIR__</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>RADION_WORK_DIR</key>
+        <string>__WORKDIR__</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__LOG__/serve.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG__/serve.err.log</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>

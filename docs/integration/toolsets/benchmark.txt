@@ -1,0 +1,8 @@
+# radion toolset: benchmark
+# Paste these names into your harness's include list.
+# 4 tools. `core` is always on; the others are opt-in.
+
+get_scorecard
+list_tasks
+start_task
+submit_answer

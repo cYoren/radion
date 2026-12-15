@@ -1,0 +1,35 @@
+exam_type: chest_ct
+language: en
+title: Chest CT
+sections:
+  - id: technique
+    title: Technique
+    required_checks:
+      - acquisition
+      - coverage
+      - slice_gap
+    not_checked: Technique was not verified against the acquisition record in this draft.
+  - id: lungs
+    title: Lungs and pleura
+    required_checks:
+      - nodules
+      - consolidation
+      - effusion
+      - pneumothorax
+    not_checked: Lung parenchyma was not systematically reviewed in this draft.
+  - id: mediastinum
+    title: Mediastinum and vessels
+    required_checks:
+      - lymph_nodes
+      - aorta
+      - pulmonary_artery
+    not_checked: Mediastinal structures were not systematically reviewed in this draft.
+  - id: pleura_and_wall
+    title: Pleura and chest wall
+    required_checks:
+      - pleural_thickening
+      - bone_lesion
+    not_checked: Chest wall and pleura were not systematically reviewed in this draft.
+  - id: impression
+    title: Impression
+    required_checks: []

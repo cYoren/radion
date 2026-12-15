@@ -1,0 +1,6 @@
+# radion toolset: compare
+# Paste these names into your harness's include list.
+# 2 tools. `core` is always on; the others are opt-in.
+
+match_lesions
+register_studies

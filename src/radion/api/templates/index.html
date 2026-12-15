@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}radion: Studies{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Studies</h1>
+  <p class="sub">Ingested studies and the tools this deployment can run.</p>
+</div>
+
+<dl class="stats">
+  <div><dt>Studies</dt><dd>{{ studies|length }}</dd></div>
+  <div><dt>Tools registered</dt><dd>{{ tools|length }}</dd></div>
+  <div><dt>Jobs pending</dt><dd>{{ queue.get('pending', 0) }}</dd></div>
+  <div><dt>Jobs running</dt><dd>{{ queue.get('running', 0) }}</dd></div>
+  <div><dt>Jobs failed</dt><dd>{{ queue.get('failed', 0) }}</dd></div>
+</dl>
+
+<section class="section">
+  {% if studies %}
+  <div class="table-wrap">
+  <table class="stack">
+    <caption class="sr-only">Ingested studies, most recent first</caption>
+    <thead><tr><th>Study</th><th>Description</th><th>Modality</th><th>Region</th><th>Runs</th><th>Last analysed</th></tr></thead>
+    <tbody>
+    {% for s in studies %}
+      <tr>
+        <td data-label="Study"><a href="/studies/{{ s.study_uid }}" class="mono uid" title="{{ s.study_uid }}">{{ s.study_uid[:24] }}{% if s.study_uid|length > 24 %}…{% endif %}</a></td>
+        <td data-label="Description">{{ s.description or "—" }}</td>
+        <td data-label="Modality">{{ s.modality or "—" }}</td>
+        <td data-label="Region">{{ s.body_region or "—" }}</td>
+        <td data-label="Runs" class="num">{{ s.run_count }}</td>
+        <td data-label="Last analysed" class="note">{{ s.last_analyzed_at.strftime("%Y-%m-%d %H:%M") if s.last_analyzed_at else "never" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty">
+    <h3>No studies yet</h3>
+    <p class="note">Ingest a study with the CLI:</p>
+    <pre>radion phantom --out /data/inbox/phantom   # synthetic chest CT with known nodules
+radion ingest --dir /data/inbox/phantom --analyse --stow
+
+# a study already in the archive (DICOMweb):
+curl -X POST localhost:8811/api/v1/studies \
+     -H 'Content-Type: application/json' \
+     -d '{"source":"dicomweb","study_uid":"<study-uid>"}'</pre>
+  </div>
+  {% endif %}
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>Tools</h2></div>
+  <div class="table-wrap">
+  <table class="stack">
+    <caption class="sr-only">Tools registered in this deployment</caption>
+    <thead><tr><th>Tool</th><th>Task</th><th>Maturity</th><th>Weights licence</th><th>Hardware</th><th>Health</th></tr></thead>
+    <tbody>
+    {% for t in tools %}
+      <tr>
+        <td data-label="Tool"><strong>{{ t.id }}</strong><br><span class="note">{{ t.description[:120] }}</span></td>
+        <td data-label="Task">{{ t.capabilities[0].task.value if t.capabilities else "—" }}</td>
+        <td data-label="Maturity">
+          {% if t.maturity.value == 'clinically_validated' %}<span class="state state--present">clinically validated</span>
+          {% elif t.maturity.value == 'research' %}<span class="state state--muted">research</span>
+          {% else %}<span class="state state--muted">{{ t.maturity.value }}</span>{% endif %}
+        </td>
+        <td data-label="Weights licence" class="note">{{ t.weights_license or "no weights" }}</td>
+        <td data-label="Hardware" class="note">{% if t.resources.needs_gpu %}GPU, {{ t.resources.min_vram_gb }} GB VRAM{% else %}CPU{% endif %}</td>
+        <td data-label="Health"><span class="state state--present">ok</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+{% if tool_failures %}
+<div class="note-well note-well--strong">Tool plugins failed to load: {{ tool_failures }}</div>
+{% endif %}
+
+{% endblock %}

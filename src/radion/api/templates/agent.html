@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}radion: Agent harness{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Agent harness</h1>
+  <p class="sub">radion gives an agent eyes, a ruler and an evidence ledger: render slices, MPR planes, MIP slabs and montages, measure in millimetres from DICOM geometry, and trace every statement back to pixels. Open any study in the <a href="/worklist">Reading Room</a> to watch agents work live, or copy MCP settings from <a href="/connect">Connect</a>.</p>
+</div>
+
+<section class="section">
+  <div class="section-head"><h2>What the harness exposes</h2></div>
+  <div class="table-wrap">
+  <table class="stack">
+    <caption class="sr-only">Tools exposed by the agent harness</caption>
+    <thead><tr><th>Tool</th><th>What it does</th><th>State</th></tr></thead>
+    <tbody>
+      <tr><td data-label="Tool" class="mono">render.view</td><td data-label="What it does" class="note">Slice or patient-mm crop to PNG with exact bbox, SOP, spacing, scale bar and optional mask overlay</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">measure.distance</td><td data-label="What it does" class="note">Two points to millimetres, from geometry</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">measure.mask</td><td data-label="What it does" class="note">Segmentation to volume, equivalent diameter and centroid</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">evidence.get</td><td data-label="What it does" class="note">Existing observations, findings, grades and coverage</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">evidence.propose</td><td data-label="What it does" class="note">A finding, validated against a geometry, view, observation or measurement</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">evidence.mask</td><td data-label="What it does" class="note">The mask an observation already cites, measured</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">navigate.landmark</td><td data-label="What it does" class="note">Concept to slice index, centroid and bbox, from the evidence</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">measure.roi</td><td data-label="What it does" class="note">Density statistics for a mask or a sphere: mean, SD, min/max, p5/p95</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">measure.ratio</td><td data-label="What it does" class="note">A ratio of two measured quantities, keeping both inputs</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">measure.area</td><td data-label="What it does" class="note">In-plane mm² on a slice, or summed over a mask</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">measure.angle</td><td data-label="What it does" class="note">Angle at a vertex between two points, in degrees</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">report.draft</td><td data-label="What it does" class="note">Impression lines; a number with a unit must match a measurement on the line</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+      <tr><td data-label="Tool" class="mono">segment</td><td data-label="What it does" class="note">HU region growing from a seed, stored and measured (CT)</td><td data-label="State"><span class="state state--present">ready</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>Connect your agent</h2></div>
+  <p class="note">The harness is a Python API and a live MCP endpoint. Point any agent at it; every call is grounded the same way.</p>
+  <p class="note mono" style="margin-top:16px">pip install -e .</p>
+  <pre class="note" style="white-space:pre-wrap">from radion.harness import load_target, render, distance
+from radion.agent import run_scripted
+
+target = load_target(source)
+view = render(target, ViewRequest(slice_index=60), out_dir)
+report = run_scripted(target, evidence, artifacts=..., views_dir=...)</pre>
+  <dl class="facts">
+    <div><dt>CLI</dt><dd class="mono">radion agent --dir &lt;study&gt; --out agent.json</dd></div>
+    <div><dt>MCP</dt><dd class="mono">http://localhost:8812/mcp (streamable HTTP)</dd></div>
+    <div><dt>stdio</dt><dd class="mono">radion mcp --transport stdio</dd></div>
+    <div><dt>Tools</dt><dd>15 tools: studies, landmarks, render, distance, mask, ROI, ratio, area, angle, segment, evidence, propose, draft. The server refuses an ungrounded finding and a unit-bearing number with no measurement.</dd></div>
+    <div><dt>Prior studies</dt><dd>Not available. This build stores no patient linkage key, so it cannot find a patient's earlier study.</dd></div>
+  </dl>
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>Run the scripted policy</h2></div>
+  <p class="note">It goes to every nodule finding, renders a lung-window crop, measures the segmentation, and proposes a claim that cites the crop and the measurement. No LLM.</p>
+  <div class="table-wrap" style="margin-top:16px">
+  <table class="stack">
+    <caption class="sr-only">Analysed studies available to the scripted policy</caption>
+    <thead><tr><th>Study</th><th>Action</th></tr></thead>
+    <tbody>
+    {% for row in studies %}
+      <tr>
+        <td data-label="Study">{{ row.description or row.study_uid[:28] }}
+          <br><span class="note mono uid">{{ row.study_uid[:44] }}</span></td>
+        <td data-label="Action">
+          <a class="btn btn--sm" href="/studies/{{ row.study_uid }}">Open Reading Room</a>
+          <a class="btn btn--sm btn--quiet" href="/agent/run?study_uid={{ row.study_uid }}" style="margin-left:4px">Quick batch</a>
+        </td>
+      </tr>
+    {% endfor %}
+    {% if not studies %}
+      <tr><td colspan="2" class="note">No analysed study yet. Load the demo with
+        <span class="mono">./scripts/demo.sh</span>, then come back.</td></tr>
+    {% endif %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+{% endblock %}

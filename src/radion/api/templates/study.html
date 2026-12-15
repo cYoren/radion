@@ -1,0 +1,2312 @@
+{% extends "base.html" %}
+{% block title %}radion: {{ study.description or study.study_uid[:24] }}{% endblock %}
+{% block main_class %}main--workstation{% endblock %}
+{% block wrap_class %}wrap--wide{% endblock %}
+{% block footer_wrap %}wrap--wide{% endblock %}
+{% block head_extra %}
+.study-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  flex-wrap: wrap; padding: 0 0 12px; border-bottom: 1px solid var(--rule); margin-bottom: 14px;
+}
+.study-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.study-title h1 { font-size: 1.25rem; margin: 0; max-width: none; }
+.study-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#cancel-session[hidden], #replay-link[hidden] { display: none; }
+
+/* Two-pane reading room workstation */
+.workstation {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(390px, 0.98fr);
+  gap: 16px;
+  align-items: start;
+}
+.viewer-pane, .agent-pane {
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+/* Left pane: viewport chrome + canvas + slice rail + hand palette */
+.vp-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--rule);
+  background: var(--paper-2);
+}
+.vp-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.seg-switch {
+  display: inline-flex; border: 1px solid var(--rule-2); border-radius: var(--radius); overflow: hidden;
+}
+.seg-switch button {
+  background: var(--paper); color: var(--ink-2); border: 0; padding: 5px 10px;
+  font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.seg-switch button + button { border-left: 1px solid var(--rule-2); }
+.seg-switch button[aria-selected="true"] {
+  background: var(--accent); color: #06101b; font-weight: 600;
+}
+html[data-theme="light"] .seg-switch button[aria-selected="true"] { color: #ffffff; }
+
+.vp-stage-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  background: #040507;
+  min-height: 540px;
+  position: relative;
+}
+.vp-canvas-box {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  min-height: 540px;
+  overflow: hidden;
+  user-select: none;
+}
+.vp-frame {
+  position: relative;
+  width: var(--vp-frame-width, 680px);
+  max-width: 100%;
+  line-height: 0;
+}
+.vp-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #040507;
+}
+.vp-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+.vp-overlay[data-tool="scroll"] { cursor: grab; }
+
+/* HUD readouts inside dark image canvas */
+.vp-hud-top {
+  position: absolute; top: 10px; left: 12px; right: 12px;
+  display: flex; justify-content: space-between; gap: 12px;
+  pointer-events: none; font-family: var(--mono); font-size: 11.5px; z-index: 2;
+  color: #d7e2ec; text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+}
+.vp-hud-bottom {
+  z-index: 2;
+  position: absolute; bottom: 10px; left: 12px;
+  pointer-events: none; font-family: var(--mono); font-size: 11.5px;
+  color: #9fb0bf; text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+}
+/* Agent zoomed crop PiP loupe */
+.vp-loupe {
+  position: absolute; bottom: 12px; right: 12px;
+  width: 184px; background: rgba(9, 12, 16, 0.94);
+  border: 1px solid var(--accent); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 6px; z-index: 5;
+}
+.vp-loupe[hidden] { display: none; }
+.vp-loupe-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  font-family: var(--mono); font-size: 10.5px; color: var(--accent); margin-bottom: 4px;
+}
+.vp-loupe img { display: block; width: 100%; height: auto; border-radius: 2px; image-rendering: pixelated; }
+
+/* Vertical slice position rail showing agent-visited slices */
+.slice-rail {
+  border-left: 1px solid #1b222a;
+  background: #090c10;
+  position: relative;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 10px 0;
+}
+.slice-rail-track {
+  position: relative; flex: 1; width: 100%; cursor: pointer;
+}
+.slice-tick {
+  position: absolute; left: 6px; right: 6px; height: 2px;
+  background: rgba(86, 168, 255, 0.55); border-radius: 1px; pointer-events: none;
+}
+.slice-thumb {
+  position: absolute; left: 3px; right: 3px; height: 4px;
+  background: #ffffff; border: 1px solid var(--accent); border-radius: 2px;
+  transform: translateY(-50%); pointer-events: none;
+}
+
+.ohif-embed {
+  width: 100%; height: 600px; border: 0; display: block; background: #040507;
+}
+.ohif-embed[hidden] { display: none; }
+
+/* Hand instrument palette */
+.palette-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap; padding: 8px 12px; border-top: 1px solid var(--rule);
+  background: var(--paper-2);
+}
+.tool-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 30px; padding: 0 9px;
+  background: var(--paper); color: var(--ink-2);
+  border: 1px solid var(--rule-2); border-radius: var(--radius);
+  font: inherit; font-size: 12px; cursor: pointer;
+  transition: border-color 120ms ease-out, color 120ms ease-out, background-color 120ms ease-out;
+}
+.tool-btn:hover { color: var(--ink); border-color: var(--ink-2); }
+.tool-btn[aria-pressed="true"] {
+  background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600;
+}
+.tool-btn kbd {
+  font-family: var(--mono); font-size: 10px; color: var(--muted);
+  padding: 0 3px; border: 1px solid var(--rule); border-radius: 2px;
+}
+.palette-status {
+  padding: 6px 12px; border-top: 1px solid var(--rule);
+  font-size: 12px; color: var(--ink-2); background: var(--paper);
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+
+.meas-list { border-top: 1px solid var(--rule); background: var(--paper); }
+.meas-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 6px 12px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+}
+.meas-rows { list-style: none; margin: 0; padding: 0 0 4px; max-height: 148px; overflow-y: auto; }
+.meas-rows li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px;
+  padding: 3px 12px; font-size: 12px; color: var(--ink-2);
+}
+.meas-rows li:hover { background: var(--paper-2); }
+.meas-rows li[data-hidden="true"] .meas-jump { opacity: .45; text-decoration: line-through; }
+.meas-jump {
+  background: none; border: 0; padding: 4px 0; font: inherit; color: inherit; text-align: left;
+  cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 26px;
+}
+.meas-jump:hover { color: var(--ink); }
+.meas-where { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.meas-act {
+  background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted);
+  font: inherit; font-size: 11px; cursor: pointer; min-width: 28px; min-height: 26px;
+}
+.meas-act:hover { color: var(--ink); border-color: var(--rule-2); }
+.meas-empty { padding: 2px 12px 8px; font-size: 12px; color: var(--muted); }
+.vp-phase { display: inline-flex; align-items: center; gap: 6px; }
+#vp-img.is-inverted { filter: invert(1); }
+dialog.keys-dialog {
+  background: var(--paper); color: var(--ink); border: 1px solid var(--rule-2);
+  border-radius: var(--radius); padding: 16px 18px; max-width: min(560px, calc(100vw - 32px));
+}
+dialog.keys-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
+.keys-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 22px; font-size: 12px; }
+.keys-grid > div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.keys-grid kbd {
+  font-family: var(--mono); font-size: 10.5px; color: var(--ink-2);
+  padding: 0 4px; border: 1px solid var(--rule-2); border-radius: 2px; white-space: nowrap;
+}
+@media (max-width: 600px) { .keys-grid { grid-template-columns: 1fr; } }
+
+/* Right pane: Ask bar + Tabs + Live steps + Findings + Report */
+.ask-box {
+  padding: 12px; border-bottom: 1px solid var(--rule); background: var(--paper-2);
+}
+.ask-row { display: flex; gap: 8px; align-items: center; }
+.ask-row input[type="text"] { flex: 1; min-width: 0; }
+.prompt-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.chip {
+  background: var(--paper); color: var(--ink-2); border: 1px solid var(--rule);
+  border-radius: 2px; padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+}
+.chip:hover { color: var(--ink); border-color: var(--rule-2); }
+.run-status-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--rule);
+  font-size: 12px; color: var(--ink-2); flex-wrap: wrap;
+}
+.session-tools {
+  display: grid; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--rule);
+  background: var(--paper); font-size: 12px;
+}
+.session-checklist { display: flex; flex-wrap: wrap; gap: 6px; }
+.check-item { color: var(--urgent); }
+.check-item.is-done { color: var(--ok); }
+.compare-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.compare-controls label { display: inline-flex; align-items: center; gap: 4px; }
+.session-comparison { margin: 10px 12px 0; padding: 10px; border: 1px solid var(--rule); background: var(--paper-2); }
+.session-comparison[hidden] { display: none; }
+.comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.comparison-column { min-width: 0; }
+.comparison-column h4 { margin: 0 0 5px; font-size: 12px; }
+.comparison-column ul { margin: 0; padding-left: 16px; color: var(--ink-2); }
+.comparison-diff { margin-top: 8px; color: var(--ink-2); }
+@media (max-width: 600px) { .comparison-grid { grid-template-columns: 1fr; } }
+.pulse-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--muted); margin-right: 6px; vertical-align: middle;
+}
+.pulse-dot.is-live {
+  background: var(--accent);
+  animation: radion-pulse 1.1s ease-out infinite;
+}
+.pulse-dot.is-done { background: var(--ok); }
+.pulse-dot.is-warn { background: var(--urgent); }
+@keyframes radion-pulse {
+  0% { transform: scale(0.95); opacity: 1; }
+  70% { transform: scale(1.35); opacity: 0.45; }
+  100% { transform: scale(0.95); opacity: 1; }
+}
+
+.pane-tabs {
+  display: flex; border-bottom: 1px solid var(--rule); background: var(--paper);
+}
+.pane-tab {
+  flex: 1; background: transparent; color: var(--ink-2); border: 0;
+  border-bottom: 2px solid transparent; padding: 9px 10px;
+  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.pane-tab[aria-selected="true"] {
+  color: var(--ink); border-bottom-color: var(--accent); background: var(--paper-2);
+}
+.pane-body {
+  max-height: 560px; overflow-y: auto; padding: 12px;
+}
+.pane-body[hidden] { display: none; }
+
+/* Live step rows */
+.step-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.step-item {
+  border: 1px solid var(--rule); border-radius: var(--radius);
+  background: var(--paper); padding: 9px 11px; cursor: pointer;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out;
+}
+.step-item:hover, .step-item.is-active {
+  border-color: var(--accent); background: var(--paper-3);
+}
+.step-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-family: var(--mono); font-size: 11.5px;
+}
+.step-seq { color: var(--accent); font-weight: 600; }
+.step-tool { color: var(--ink); font-weight: 600; }
+.step-ms { color: var(--muted); margin-left: auto; }
+.step-detail {
+  display: flex; gap: 10px; align-items: flex-start; margin-top: 6px; font-size: 12.5px; color: var(--ink-2);
+}
+.step-thumb {
+  width: 64px; height: 64px; object-fit: cover; border-radius: 2px;
+  border: 1px solid var(--rule-2); background: #040507; flex-shrink: 0;
+}
+
+/* Finding review rows */
+.finding-list { display: flex; flex-direction: column; gap: 10px; }
+.finding-row {
+  border: 1px solid var(--rule); border-radius: var(--radius);
+  background: var(--paper); padding: 11px 12px;
+}
+.finding-row.is-focused { border-color: var(--accent); }
+.finding-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 9px; }
+.correct-drawer {
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rule);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.correct-drawer[hidden] { display: none; }
+
+/* Linked report sentences */
+.report-sec { margin-bottom: 16px; }
+.report-sec h3 { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 6px; }
+.report-line {
+  padding: 6px 8px; border-radius: 2px; border: 1px solid transparent;
+  font-size: 13.5px; line-height: 1.5; margin-bottom: 4px;
+}
+.report-line--linked { cursor: pointer; background: var(--paper); border-color: var(--rule); }
+.report-line--linked:hover { border-color: var(--accent); }
+.cite-pill {
+  display: inline-block; font-family: var(--mono); font-size: 11px;
+  color: var(--accent); background: var(--accent-soft);
+  padding: 1px 5px; border-radius: 2px; margin-left: 6px;
+}
+
+@media (max-width: 1120px) {
+  .workstation { grid-template-columns: 1fr; }
+  .vp-stage-wrap, .vp-canvas-box { min-height: 420px; }
+}
+{% endblock %}
+{% block content %}
+
+<div class="study-bar">
+  <div class="study-title">
+    <a href="/worklist" class="note" style="text-decoration:none">&larr; Worklist</a>
+    <h1>{{ study.description or "Unnamed study" }}</h1>
+    <div class="study-meta">
+      <span class="badge">{{ study.modality or "?" }}{% if study.body_region %} · {{ study.body_region }}{% endif %}</span>
+      {% set dc = study.data_class or "restricted" %}
+      <span class="badge {{ 'badge--public' if dc == 'public' else 'badge--restricted' }}" id="study-dataclass-badge">{{ dc }}</span>
+      {% if study.deidentified_by %}
+      <span class="badge" title="Attested by {{ study.deidentified_by }}">de-identified ({{ study.deidentified_by }})</span>
+      {% endif %}
+      <span class="note mono uid">{{ study.study_uid[:38] }}{% if study.study_uid|length > 38 %}…{% endif %}</span>
+    </div>
+  </div>
+  <div class="vp-group">
+    <a class="btn btn--sm btn--quiet" href="/agent-runs?study_uid={{ study.study_uid|urlencode }}">Start a run</a>
+    {% if dc != "public" and not study.deidentified_by %}
+    <button type="button" class="btn btn--sm btn--quiet" id="btn-mark-deid" title="Record admin attestation that this study was de-identified externally (ADR 0014)">Attest de-identified</button>
+    {% endif %}
+    {% if latest_agent_run %}
+    <a class="btn btn--sm btn--quiet" id="replay-link" href="/runs/{{ latest_agent_run.run_id }}/replay">Replay trace</a>
+    {% else %}
+    <a class="btn btn--sm btn--quiet" id="replay-link" href="#" hidden>Replay trace</a>
+    {% endif %}
+    <a class="btn btn--sm btn--quiet" href="{{ viewer_url }}/viewer?StudyInstanceUIDs={{ study.study_uid }}" target="_blank" rel="noopener">OHIF tab &nearr;</a>
+  </div>
+</div>
+
+<div class="workstation">
+  <!-- ================= LEFT PANE: LIVE VIEWPORT + OHIF TOGGLE + HAND TOOLS ================= -->
+  <section class="viewer-pane" aria-label="Diagnostic viewport and instruments">
+    <div class="vp-toolbar">
+      <div class="vp-group">
+        <div class="seg-switch" role="tablist" aria-label="Viewer surface">
+          <button type="button" role="tab" id="tab-live-vp" aria-selected="true">Live Viewport</button>
+          <button type="button" role="tab" id="tab-ohif-vp" aria-selected="false">OHIF Viewer</button>
+        </div>
+        {% if series_list|length > 1 %}
+        <select id="vp-series" aria-label="Series" style="max-width:170px;padding:4px 7px;font-size:12px">
+          {% for s in series_list %}
+          <option value="{{ s.series_uid }}" {% if s.series_uid == study.primary_series_uid %}selected{% endif %}>
+            {{ s.modality }} · {{ s.num_instances }} sl · {{ s.role or "series" }}
+          </option>
+          {% endfor %}
+        </select>
+        {% endif %}
+        <select id="vp-plane" aria-label="Plane" style="padding:4px 7px;font-size:12px">
+          <option value="axial">Axial</option>
+          <option value="coronal">Coronal</option>
+          <option value="sagittal">Sagittal</option>
+          <option value="mip">Axial MIP 10 mm</option>
+        </select>
+        <select id="vp-window" aria-label="Window preset" style="padding:4px 7px;font-size:12px">
+          <option value="auto" {% if study.modality != "CT" %}selected{% endif %}>Auto window</option>
+          <option value="lung" {% if study.modality == "CT" %}selected{% endif %}>Lung (-600 / 1500)</option>
+          <option value="mediastinum">Mediastinum (50 / 350)</option>
+          <option value="soft_tissue">Soft tissue (40 / 400)</option>
+          <option value="bone">Bone (400 / 1800)</option>
+          <option value="brain">Brain (40 / 80)</option>
+          <option value="abdomen">Abdomen (50 / 350)</option>
+        </select>
+      </div>
+      <div class="vp-group">
+        <label class="note" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+          <input type="checkbox" id="vp-follow-agent" checked>
+          <span>Follow agent</span>
+        </label>
+        <span class="mono note" id="vp-slice-label">Slice —</span>
+        <input type="range" id="vp-slice-slider" min="0" max="0" value="0" style="width:96px" aria-label="Slice index">
+        <span class="vp-phase" id="vp-phase-group" hidden>
+          <span class="mono note" id="vp-phase-label">Time —</span>
+          <input type="range" id="vp-phase-slider" min="0" max="0" value="0" style="width:96px" aria-label="Time point">
+        </span>
+      </div>
+    </div>
+
+    <div id="live-vp-container">
+      <div class="vp-stage-wrap">
+        <div class="vp-canvas-box" id="vp-canvas-box">
+          <div class="vp-hud-top">
+            <span id="hud-left">{{ study.modality or "IMG" }} · loading geometry…</span>
+            <span id="hud-right"></span>
+          </div>
+          <div class="vp-frame" id="vp-frame">
+            <img id="vp-img" alt="Rendered diagnostic slice" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">
+            <svg class="vp-overlay" id="vp-svg" viewBox="0 0 768 768" preserveAspectRatio="none" data-tool="scroll"></svg>
+          </div>
+          <div class="vp-hud-bottom" id="hud-bottom">Scroll wheel to step slices · Click a step on the right to see where the agent looked</div>
+          <div class="vp-loupe" id="vp-loupe" hidden>
+            <div class="vp-loupe-head">
+              <span id="loupe-label">Agent crop</span>
+              <button type="button" id="loupe-close" style="background:none;border:0;color:var(--muted);cursor:pointer;font-size:12px;padding:0">&times;</button>
+            </div>
+            <img id="loupe-img" alt="Exact crop seen by the agent">
+          </div>
+        </div>
+        <div class="slice-rail" title="Slice position &amp; slices inspected by the agent">
+          <span class="mono" style="font-size:10px;color:#7e8992">0</span>
+          <div class="slice-rail-track" id="slice-rail-track">
+            <div class="slice-thumb" id="slice-rail-thumb" style="top:50%"></div>
+          </div>
+          <span class="mono" id="slice-rail-max" style="font-size:10px;color:#7e8992">—</span>
+        </div>
+      </div>
+
+      <!-- Hand instruments: calls the exact same HarnessTools methods as MCP -->
+      <div class="palette-bar" role="toolbar" aria-label="Radiologist hand instruments">
+        <div class="vp-group">
+          <button type="button" class="tool-btn" data-tool="scroll" aria-pressed="true">Scroll <kbd>Esc</kbd></button>
+          <button type="button" class="tool-btn" data-tool="distance" aria-pressed="false" title="Click 2 points to measure distance in mm">Distance <kbd>D</kbd></button>
+          <button type="button" class="tool-btn" data-tool="bidimensional" aria-pressed="false" title="Click 4 points (2 long axis, 2 perpendicular short axis)">Bidim <kbd>B</kbd></button>
+          <button type="button" class="tool-btn" data-tool="angle" aria-pressed="false" title="Click 3 points (arm, vertex, arm)">Angle <kbd>G</kbd></button>
+          <button type="button" class="tool-btn" data-tool="cobb" aria-pressed="false" title="Click 4 points (2 endplate lines)">Cobb</button>
+          <button type="button" class="tool-btn" data-tool="roi" aria-pressed="false" title="Click center for 10 mm spherical ROI density">ROI <kbd>O</kbd></button>
+          <button type="button" class="tool-btn" data-tool="probe" aria-pressed="false" title="Click one point to read its voxel value">Probe <kbd>V</kbd></button>
+          {% if study.modality == "CT" %}
+          <button type="button" class="tool-btn" data-tool="segment" aria-pressed="false" title="Click a seed voxel to grow a CT region mask">Seed Seg <kbd>S</kbd></button>
+          {% endif %}
+        </div>
+        <div class="vp-group">
+          <button type="button" class="tool-btn" id="btn-cine" aria-pressed="false" title="Play through slices, or time points on a 4D series">Cine <kbd>Space</kbd></button>
+          <label class="note" for="cine-fps" style="display:inline-flex;align-items:center;gap:4px">
+            <select id="cine-fps" aria-label="Cine speed, frames per second" style="padding:3px 5px;font-size:12px">
+              <option value="2">2 fps</option><option value="5" selected>5 fps</option>
+              <option value="10">10 fps</option><option value="20">20 fps</option>
+            </select>
+          </label>
+          <select id="cine-axis" aria-label="Cine axis" style="padding:3px 5px;font-size:12px" hidden>
+            <option value="phase">Time</option><option value="slice">Slices</option>
+          </select>
+          <button type="button" class="tool-btn" id="btn-invert" aria-pressed="false" title="Invert the display">Invert <kbd>I</kbd></button>
+          <button type="button" class="tool-btn" id="btn-hide-marks" aria-pressed="false" title="Hide all marks while you read the image">Hide marks <kbd>H</kbd></button>
+          <button type="button" class="tool-btn" id="btn-keys" title="Keyboard shortcuts"><kbd>?</kbd> Keys</button>
+        </div>
+        <div class="vp-group">
+          <button type="button" class="btn btn--sm btn--quiet" id="btn-clear-overlay">Clear marks</button>
+          <button type="button" class="btn btn--sm btn--quiet" id="btn-export-dicom">Download SEG/SR</button>
+          {% if archive_export_enabled %}
+          <button type="button" class="btn btn--sm btn--quiet" id="btn-send-dicom">Send to DICOM archive</button>
+          {% endif %}
+        </div>
+      </div>
+      <div class="palette-status">
+        <span id="palette-readout">Instrument ready: scroll slices or pick a caliper to measure directly from volume geometry.</span>
+        <span class="mono note" id="session-meas-count">0 manual measurements</span>
+      </div>
+      <div class="meas-list" id="meas-list" aria-label="Hand measurements">
+        <div class="meas-head"><span>Marks</span><span id="meas-total">none yet</span></div>
+        <div class="meas-empty" id="meas-empty">Every measurement you make appears here. Click one to jump to its slice.</div>
+        <ul class="meas-rows" id="meas-rows" hidden></ul>
+      </div>
+    </div>
+    <dialog class="keys-dialog" id="keys-dialog" aria-labelledby="keys-title">
+      <h3 id="keys-title">Keyboard shortcuts</h3>
+      <div class="keys-grid">
+        <div><span>Scroll slices (pointer on the image)</span><kbd>wheel · ↑ ↓ · ← →</kbd></div>
+        <div><span>First / last slice</span><kbd>Home · End</kbd></div>
+        <div><span>Ten slices</span><kbd>PgUp · PgDn</kbd></div>
+        <div><span>Time point (4D)</span><kbd>, · .</kbd></div>
+        <div><span>Cine play / pause</span><kbd>Space</kbd></div>
+        <div><span>CT window: lung, soft tissue, bone, brain, abdomen</span><kbd>1 2 3 4 5</kbd></div>
+        <div><span>Auto window</span><kbd>0 · 6</kbd></div>
+        <div><span>Invert display</span><kbd>I</kbd></div>
+        <div><span>Hide / show marks</span><kbd>H</kbd></div>
+        <div><span>Distance · Bidimensional · Angle</span><kbd>D · B · G</kbd></div>
+        <div><span>ROI · Probe · Seed segment</span><kbd>O · V · S</kbd></div>
+        <div><span>Back to scroll</span><kbd>Esc</kbd></div>
+        <div><span>Next / previous finding</span><kbd>J · K</kbd></div>
+        <div><span>Accept · correct · reject</span><kbd>A · C · R</kbd></div>
+      </div>
+      <form method="dialog" style="margin-top:12px;text-align:right"><button class="btn btn--sm">Close</button></form>
+    </dialog>
+
+    <iframe
+      id="ohif-iframe"
+      class="ohif-embed"
+      title="OHIF DICOM Viewer"
+      data-src="{{ viewer_url }}/viewer?StudyInstanceUIDs={{ study.study_uid }}"
+      hidden
+    ></iframe>
+  </section>
+
+  <!-- ================= RIGHT PANE: ASK + LIVE AGENT STEPS + FINDINGS + REPORT ================= -->
+  <aside class="agent-pane" aria-label="Agent runner, findings and report">
+    <div class="ask-box">
+      <form id="agent-run-form">
+        <div class="ask-row">
+          <input type="text" id="agent-request" name="request" value="Full systematic read" placeholder="Ask the agent: e.g. full read, measure pulmonary nodules, check mediastinum…" aria-label="Instruction for the agent">
+          <select id="agent-engine" name="agent" aria-label="Agent engine" style="max-width:155px">
+            <option value="runner" {% if llm_ready %}selected{% endif %}>Built-in Runner{% if not llm_ready %} (fallback){% endif %}</option>
+            <option value="scripted" {% if not llm_ready %}selected{% endif %}>Scripted Baseline</option>
+          </select>
+          <button type="submit" class="btn" id="btn-run-agent">Run</button>
+        </div>
+        {% include "_agent_model.html" %}
+        <div class="prompt-chips">
+          <button type="button" class="chip" data-prompt="Full systematic read">Full systematic read</button>
+          <button type="button" class="chip" data-prompt="Measure largest lesion in-plane and volume">Measure target lesion</button>
+          <button type="button" class="chip" data-prompt="Evaluate mediastinum, aorta and vessels">Mediastinum &amp; aorta</button>
+          <button type="button" class="chip" data-prompt="Check lung parenchyma and pleura">Lungs &amp; pleura</button>
+        </div>
+      </form>
+      {% include "_agent_protocols.html" %}
+      <div class="run-status-strip">
+        <div>
+          <span class="pulse-dot {{ 'is-live' if latest_agent_run and latest_agent_run.status == 'open' else ('is-done' if latest_agent_run else '') }}" id="run-dot"></span>
+          <span id="run-status-text">
+            {% if latest_agent_run %}
+              Last run <span class="mono">{{ latest_agent_run.agent_label }}</span> · {{ latest_agent_run.status }}
+              {% if latest_agent_run.fallback %} (fell back to scripted){% endif %}
+              {% if latest_agent_run.note %} · {{ latest_agent_run.note }}{% endif %}
+            {% else %}
+              Ready — press Run or connect an external MCP agent (<a href="/connect">Connect</a>)
+            {% endif %}
+          </span>
+        </div>
+        <button type="button" class="btn btn--sm btn--quiet" id="cancel-session" hidden>Cancel session</button>
+        {% if agent_runs %}
+        <select id="run-history-select" aria-label="Previous agent runs" style="padding:2px 6px;font-size:11.5px">
+          {% for ar in agent_runs %}
+          <option value="{{ ar.run_id }}">{{ ar.agent_label }} · {{ ar.status }} ({{ ar.cost.get('calls', 0) if ar.cost else 0 }} calls)</option>
+          {% endfor %}
+        </select>
+        {% endif %}
+      </div>
+      <div class="session-tools" aria-label="Session coverage and comparison">
+        <div>
+          <strong>Checklist</strong>
+          <div class="session-checklist" id="session-checklist" role="status" aria-live="polite">
+            {% if latest_checklist %}
+              {% for key, done in latest_checklist.checked.items() %}
+              <span class="check-item {{ 'is-done' if done else '' }}">{{ '✓' if done else '○' }} {{ key|replace('_', ' ') }}</span>
+              {% endfor %}
+            {% else %}
+              <span class="note">No session yet. Nothing has been checked.</span>
+            {% endif %}
+          </div>
+          <div class="note" id="session-report-gaps">
+            {% if latest_checklist and latest_checklist.report_not_checked %}
+              Report gaps: {{ latest_checklist.report_not_checked|join(", ") }}.
+            {% elif latest_checklist %}
+              Report gaps: none recorded yet.
+            {% endif %}
+          </div>
+        </div>
+        {% if agent_runs|length > 1 %}
+        <div class="compare-controls">
+          <span class="note">Compare runs:</span>
+          {% for ar in agent_runs %}
+           <label><input type="checkbox" class="run-compare-choice" value="{{ ar.run_id }}"> {{ ar.agent_label }} · {{ ar.status }} · {{ ar.run_id[:12] }}</label>
+          {% endfor %}
+          <button type="button" class="btn btn--sm btn--quiet" id="btn-compare-runs">Compare selected</button>
+        </div>
+        <div class="session-comparison" id="session-comparison" role="status" aria-live="polite" hidden></div>
+        {% endif %}
+      </div>
+    </div>
+
+    {% include "_agent_permissions.html" %}
+
+    <div class="pane-tabs" role="tablist" aria-label="Reading room workspace panels">
+      <button type="button" class="pane-tab" role="tab" data-panel="panel-steps" aria-selected="true">
+        Steps <span class="badge" id="count-steps">{{ initial_calls|length }}</span>
+      </button>
+      <button type="button" class="pane-tab" role="tab" data-panel="panel-findings" aria-selected="false">
+        Findings <span class="badge" id="count-findings">{{ (latest_agent_run.findings|length) if latest_agent_run and latest_agent_run.findings else ((evidence.findings|selectattr("presence", "equalto", "present")|list|length) if evidence and evidence.findings else 0) }}</span>
+      </button>
+      <button type="button" class="pane-tab" role="tab" data-panel="panel-report" aria-selected="false">
+        Report <span class="badge">{{ report_draft.language|upper }}</span>
+      </button>
+    </div>
+
+    <!-- PANEL 1: LIVE AGENT STEPS -->
+    <div class="pane-body" id="panel-steps" role="tabpanel">
+      <div id="fallback-banner" class="note-well note-well--strong" {% if not (latest_agent_run and latest_agent_run.fallback) %}hidden{% endif %}>
+        <strong>Honest fallback recorded:</strong>
+        <span id="fallback-text">{{ latest_agent_run.fallback if latest_agent_run and latest_agent_run.fallback else "" }}</span>
+      </div>
+      <ol class="step-list" id="step-list">
+        {% if not initial_calls %}
+        <li class="note" id="steps-empty" style="padding:12px 4px">
+          No agent tool calls recorded for this study yet. Press <strong>Run</strong> above (or call MCP tools against <code>{{ study.study_uid }}</code>) to watch every rendered slice, crop, mark, and measurement stream here live.
+        </li>
+        {% endif %}
+      </ol>
+    </div>
+
+    <!-- PANEL 2: FINDINGS & REVIEW (j/k, a/c/r) -->
+    <div class="pane-body" id="panel-findings" role="tabpanel" hidden>
+      <p class="note" style="margin:0 0 10px">
+        Keyboard shortcuts: <code>j</code>/<code>k</code> select finding · <code>a</code> accept · <code>c</code> correct with a hand measurement · <code>r</code> reject.
+      </p>
+      <div class="finding-list" id="finding-list"></div>
+    </div>
+
+    <!-- PANEL 3: STRUCTURED LINKED REPORT (EN / PT) -->
+    <div class="pane-body" id="panel-report" role="tabpanel" hidden>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <div class="vp-group">
+          <select id="report-exam-type" aria-label="Report template" style="padding:4px 7px;font-size:12px">
+            <option value="chest_ct" {% if default_exam_type == "chest_ct" %}selected{% endif %}>Chest CT</option>
+            <option value="chest_radiograph" {% if default_exam_type == "chest_radiograph" %}selected{% endif %}>Chest Radiograph</option>
+            <option value="chest_ct_mr" {% if default_exam_type == "chest_ct_mr" %}selected{% endif %}>Chest CT / MR</option>
+          </select>
+          <select id="report-lang" aria-label="Report language" style="padding:4px 7px;font-size:12px">
+            <option value="en" selected>English (EN)</option>
+            <option value="pt">Português (PT)</option>
+          </select>
+        </div>
+        <div class="vp-group">
+          <button type="button" class="btn btn--sm btn--quiet" id="btn-refresh-report">Rebuild</button>
+          <button type="button" class="btn btn--sm" id="btn-save-report">Save report</button>
+        </div>
+      </div>
+
+      <div class="note-well" style="padding:10px 12px;font-size:12px" id="report-disclaimer">
+        {{ report_draft.review_note }}
+      </div>
+
+      <div id="report-sections-box"></div>
+
+      <div class="report-sec" style="margin-top:14px">
+        <h3>Editable Impression</h3>
+        <textarea id="report-impression-edit" rows="4" style="width:100%;font-size:13px"></textarea>
+      </div>
+
+      <div class="link-row" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--rule)">
+        {% if evidence %}
+        <a href="/runs/{{ evidence.bundle_id }}/evidence.json">Evidence JSON</a>
+        <a href="/runs/{{ evidence.bundle_id }}">Compiler Report</a>
+        {% else %}
+        <span class="note">Run pipeline analysis below to make the evidence report available.</span>
+        {% endif %}
+      </div>
+      <p class="note" id="report-save-status" style="margin-top:8px"></p>
+    </div>
+  </aside>
+</div>
+
+<!-- ================= EVIDENCE COMPILER & ANALYSES LEDGER ================= -->
+<section class="section" style="margin-top:24px">
+  <details {% if not runs %}open{% endif %}>
+    <summary><strong>Analyses, classification &amp; tool routing</strong> ({% if runs %}{{ runs|length }} compiler run{{ 's' if runs|length != 1 else '' }}{% else %}not analysed yet{% endif %})</summary>
+
+    {% if evidence %}
+    <div style="margin-top:16px">
+      <div class="split" style="margin-top:16px">
+        <div>
+          <h2>Classification</h2>
+          <dl class="facts">
+            <div><dt>Modality</dt><dd>{{ evidence.study.classification.modality }}</dd></div>
+            <div><dt>Body region</dt><dd>{{ evidence.study.classification.body_region }}
+              <span class="note">({{ "%.2f"|format(evidence.study.classification.region_confidence) }})</span></dd></div>
+            <div><dt>Contrast</dt><dd>{{ evidence.study.classification.is_contrast_enhanced }}</dd></div>
+            <div><dt>Volumetric</dt><dd>{{ evidence.study.classification.is_volumetric }}</dd></div>
+          </dl>
+        </div>
+        <div>
+          <h2>Routing</h2>
+          <div class="table-wrap">
+          <table class="stack">
+            <thead><tr><th>Tool</th><th>State</th><th>Reason</th></tr></thead>
+            <tbody>
+            {% for run in evidence.runs %}
+              <tr>
+                <td data-label="Tool" class="mono">{{ run.tool_id }}</td>
+                <td data-label="State">
+                  {% if run.status == "succeeded" %}<span class="state state--present">ran</span>
+                  {% elif run.status == "skipped" %}<span class="state state--muted">not run</span>
+                  {% else %}<span class="state state--muted">{{ run.status }}</span>{% endif %}
+                </td>
+                <td data-label="Reason" class="note">{{ (run.selection_reason or run.skipped_reason or run.error or "")[:140] }}</td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
+    <div style="margin-top:20px">
+      <div class="section-head">
+        <h2>Analyses</h2>
+        <button type="button" class="btn btn--sm btn--quiet" id="btn-trigger-analyse">Run pipeline analysis</button>
+      </div>
+      <div class="table-wrap">
+      <table class="stack">
+        <thead><tr><th>Run</th><th>Pipeline</th><th>Tools</th><th>Wall time</th><th>Created</th></tr></thead>
+        <tbody>
+        {% for r in runs %}
+          <tr>
+            <td data-label="Run"><a href="/runs/{{ r.bundle_id }}" class="mono">{{ r.bundle_id }}</a></td>
+            <td data-label="Pipeline" class="note">{{ r.pipeline_version }}</td>
+            <td data-label="Tools" class="note">{{ (r.tool_ids or [])|join(", ") }}</td>
+            <td data-label="Wall time" class="note num">{{ r.metrics.total_wall_time_s if r.metrics else "—" }} s</td>
+            <td data-label="Created" class="note">{{ r.created_at.strftime("%Y-%m-%d %H:%M") if r.created_at else "" }}</td>
+          </tr>
+        {% endfor %}
+        {% if not runs %}
+          <tr><td colspan="5" class="note">No analysis yet. Run <code>radion analyse --study-uid {{ study.study_uid }}</code>.</td></tr>
+        {% endif %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </details>
+</section>
+
+<script>
+(function(){
+  const STUDY_UID = {{ study.study_uid | tojson }};
+  const EVIDENCE = {{ evidence | tojson }};
+  let activeRun = {{ latest_agent_run | tojson }};
+  let recordedCalls = {{ initial_calls | tojson }};
+  let reviews = {{ reviews | tojson }};
+  let reportDraft = {{ report_draft | tojson }};
+
+  // Viewport & hand-instrument state
+  const vpState = {
+    seriesUid: (document.getElementById("vp-series") && document.getElementById("vp-series").value) || null,
+    plane: "axial",
+    window: document.getElementById("vp-window").value,
+    sliceIndex: null,
+    totalSlices: 1,
+    axialSlices: 1,
+    axialRows: 1,
+    axialCols: 1,
+    spacingMm: [1.0, 1.0, 1.0], // [row, col, slice]
+    currentView: null,      // latest full-slice ViewDescriptor
+    overlayMaskId: null,
+    agentHighlight: null,   // { voxel_window, marks, cropUrl, label, slice_index }
+    visitedSlices: new Set(),
+    tool: "scroll",
+    clicks: [],             // pending click points [{x, y, voxel}]
+    manualMeasurements: [], // [{measurement_id, summary, kind, raw, svgShapes}]
+    focusedFindingIdx: 0,
+    sse: null,
+    phase: 0,               // time point of a 4D series
+    nPhases: 1,
+    phaseTimes: [],         // offset of each phase from the first, or nulls
+    phaseUnit: null,
+    invert: false,
+    hideMarks: false,
+    cine: null,             // interval id while playing
+    rendering: false,       // a render is in flight: cine waits for it
+  };
+
+  const vpImg = document.getElementById("vp-img");
+  const vpFrame = document.getElementById("vp-frame");
+  const vpSvg = document.getElementById("vp-svg");
+  const sliceSlider = document.getElementById("vp-slice-slider");
+  const sliceLabel = document.getElementById("vp-slice-label");
+  const hudLeft = document.getElementById("hud-left");
+  const hudRight = document.getElementById("hud-right");
+  const hudBottom = document.getElementById("hud-bottom");
+  const loupe = document.getElementById("vp-loupe");
+  const loupeImg = document.getElementById("loupe-img");
+  const loupeLabel = document.getElementById("loupe-label");
+  const railTrack = document.getElementById("slice-rail-track");
+  const railThumb = document.getElementById("slice-rail-thumb");
+  const railMax = document.getElementById("slice-rail-max");
+  const paletteReadout = document.getElementById("palette-readout");
+  const sessionMeasCount = document.getElementById("session-meas-count");
+  const phaseGroup = document.getElementById("vp-phase-group");
+  const phaseSlider = document.getElementById("vp-phase-slider");
+  const phaseLabel = document.getElementById("vp-phase-label");
+  const cineBtn = document.getElementById("btn-cine");
+  const cineAxis = document.getElementById("cine-axis");
+  const windowSel = document.getElementById("vp-window");
+  const measRows = document.getElementById("meas-rows");
+  const measEmpty = document.getElementById("meas-empty");
+  const measTotal = document.getElementById("meas-total");
+  const keysDialog = document.getElementById("keys-dialog");
+
+  function callTool(toolName, payload) {
+    return fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/tools/" + encodeURIComponent(toolName), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    }).then(function(r){
+      return r.json().then(function(b){
+        if (!r.ok) {
+          const msg = (b.detail && b.detail.message) ? b.detail.message : (typeof b.detail === "string" ? b.detail : JSON.stringify(b));
+          throw new Error(msg);
+        }
+        return b;
+      });
+    });
+  }
+
+  // Initialize series slice count & render initial full slice
+  function initViewport() {
+    callTool("list_series", vpState.seriesUid ? { series_uid: vpState.seriesUid } : {}).then(function(res){
+      const list = res.items || res || [];
+      const chosen = list.find(function(s){ return !vpState.seriesUid || s.series_uid === vpState.seriesUid; }) || list[0];
+      if (chosen) {
+        vpState.seriesUid = chosen.series_uid;
+        // A 4D series stores every slice once per time point: count slices, not instances.
+        const ph = chosen.phases || null;
+        vpState.nPhases = ph ? ph.count : 1;
+        vpState.phaseTimes = ph ? ph.times : [];
+        vpState.phaseUnit = ph ? ph.time_unit : null;
+        vpState.phase = Math.min(vpState.phase, vpState.nPhases - 1);
+        phaseGroup.hidden = vpState.nPhases <= 1;
+        cineAxis.hidden = vpState.nPhases <= 1;
+        phaseSlider.max = String(Math.max(0, vpState.nPhases - 1));
+        phaseSlider.value = String(vpState.phase);
+        vpState.axialSlices = Math.max(1, ph ? ph.slices_per_phase : (chosen.num_instances || 1));
+        vpState.totalSlices = vpState.axialSlices;
+        sliceSlider.max = String(Math.max(0, vpState.totalSlices - 1));
+        railMax.textContent = String(Math.max(0, vpState.totalSlices - 1));
+        if (vpState.sliceIndex === null) {
+          vpState.sliceIndex = vpState.totalSlices > 1 ? Math.floor(vpState.totalSlices / 2) : 0;
+        }
+        sliceSlider.value = String(vpState.sliceIndex);
+      }
+      renderFullSlice();
+    }).catch(function(err){
+      hudLeft.textContent = "Viewport unavailable: " + err.message;
+    });
+  }
+
+  let renderTimer = null;
+  function scheduleRenderSlice() {
+    if (renderTimer) clearTimeout(renderTimer);
+    renderTimer = setTimeout(renderFullSlice, 35);
+  }
+
+  function planeTotalCount(plane) {
+    if (plane === "coronal") return Math.max(1, vpState.axialRows || 1);
+    if (plane === "sagittal") return Math.max(1, vpState.axialCols || 1);
+    return Math.max(1, vpState.axialSlices || 1);
+  }
+
+  function planeStepMm(plane) {
+    const sp = vpState.spacingMm || [1.0, 1.0, 1.0];
+    if (plane === "coronal") return sp[0] || 1.0;
+    if (plane === "sagittal") return sp[1] || 1.0;
+    return sp[2] || 1.0;
+  }
+
+  function renderFullSlice() {
+    const isMip = vpState.plane === "mip";
+    const isAxialLike = vpState.plane === "axial" || isMip;
+    const req = {
+      plane: isMip ? "axial" : vpState.plane,
+      window: vpState.window,
+      out_size: 768,
+    };
+    if (vpState.seriesUid) req.series_uid = vpState.seriesUid;
+    if (isAxialLike) {
+      req.slice_index = vpState.sliceIndex;
+    } else if (vpState.sliceIndex !== null) {
+      const count = planeTotalCount(vpState.plane);
+      const step = planeStepMm(vpState.plane);
+      req.position_mm = Number(((vpState.sliceIndex - (count - 1) / 2.0) * step).toFixed(3));
+    }
+    if (isMip) {
+      req.slab_mode = "mip";
+      req.slab_thickness_mm = 10.0;
+    }
+    // A mask belongs to the time point it was grown at: paint it only there.
+    if (vpState.overlayMaskId && (vpState.nPhases <= 1 || vpState.overlayPhase === vpState.phase)) {
+      req.overlay_mask_id = vpState.overlayMaskId;
+    }
+    if (vpState.nPhases > 1) req.phase = vpState.phase;
+    vpState.rendering = true;
+    const renderToken = vpState.renderToken = (vpState.renderToken || 0) + 1;
+    callTool("render_view", req).then(function(view){
+      // Only the newest request may update the stage: an older one finishing late would
+      // leave its image under another time point's label and marks.
+      if (renderToken !== vpState.renderToken) return;
+      vpState.rendering = false;
+      vpState.currentView = view;
+      vpState.axialRows = view.rows || vpState.axialRows;
+      vpState.axialCols = view.cols || vpState.axialCols;
+      if (Array.isArray(view.spacing_mm) && view.spacing_mm.length === 3) {
+        vpState.spacingMm = view.spacing_mm;
+      }
+      vpImg.src = view.view_url;
+      // A small matrix (a 160 px MR) would sit as a postage stamp in the stage: enlarge it
+      // to fill the stage, nearest-neighbour so nothing is smoothed into a false edge.
+      const fitPx = Math.min(document.getElementById("vp-canvas-box").clientWidth - 24, 600);
+      const grow = view.width_px >= fitPx ? 1 : fitPx / view.width_px;
+      if (grow > 1) vpFrame.style.setProperty("--vp-frame-width", fitPx + "px");
+      else vpFrame.style.removeProperty("--vp-frame-width");
+      vpImg.style.imageRendering = grow > 1 ? "pixelated" : "";
+      vpSvg.setAttribute("viewBox", "0 0 " + view.width_px + " " + view.height_px);
+      if (isAxialLike) {
+        vpState.sliceIndex = view.slice_index;
+      } else {
+        vpState.totalSlices = planeTotalCount(vpState.plane);
+        sliceSlider.max = String(Math.max(0, vpState.totalSlices - 1));
+        railMax.textContent = String(Math.max(0, vpState.totalSlices - 1));
+        if (vpState.sliceIndex === null) {
+          vpState.sliceIndex = Math.floor(vpState.totalSlices / 2);
+        }
+      }
+      sliceSlider.value = String(vpState.sliceIndex || 0);
+      sliceLabel.textContent = view.projection
+        ? "Projection"
+        : ((isAxialLike ? "Slice " : "Section ") + (vpState.sliceIndex || 0) + " / " + Math.max(0, vpState.totalSlices - 1));
+      const shownPhase = typeof view.phase === "number" ? view.phase : vpState.phase;
+      phaseLabel.textContent = "Time " + (shownPhase + 1) + " / " + vpState.nPhases + phaseOffsetText(shownPhase);
+      phaseSlider.value = String(shownPhase);
+      hudLeft.textContent = (view.plane || "axial").toUpperCase() +
+        (vpState.nPhases > 1 ? (" · t" + (shownPhase + 1) + "/" + vpState.nPhases + phaseOffsetText(shownPhase)) : "") +
+        (view.slab ? (" · MIP " + view.slab.thickness_mm + " mm") : "") +
+        " · " + view.cols + "×" + view.rows +
+        (view.scale_bar_mm ? (" · bar " + view.scale_bar_mm + " mm") : "");
+      const w = view.window || {};
+      hudRight.textContent = (w.preset || w.mode || "window") +
+        (typeof w.center === "number" ? (" C:" + Math.round(w.center) + " W:" + Math.round(w.width)) : "");
+      updateSliceRail();
+      drawSvgOverlay();
+    }).catch(function(err){
+      if (renderToken !== vpState.renderToken) return;
+      vpState.rendering = false;
+      stopCine();
+      paletteReadout.textContent = "Render warning: " + err.message;
+    });
+  }
+
+  function phaseOffsetText(p) {
+    const t = vpState.phaseTimes && vpState.phaseTimes[p];
+    return (typeof t === "number" && vpState.phaseUnit) ? (" (+" + Number(t.toFixed(1)) + " " + vpState.phaseUnit + ")") : "";
+  }
+
+  function updateSliceRail() {
+    const maxIdx = Math.max(1, vpState.totalSlices - 1);
+    const pct = vpState.totalSlices <= 1 ? 50 : ((vpState.sliceIndex || 0) / maxIdx) * 100;
+    railThumb.style.top = pct + "%";
+
+    railTrack.querySelectorAll(".slice-tick").forEach(function(n){ n.remove(); });
+    vpState.visitedSlices.forEach(function(k){
+      if (k < 0 || k >= vpState.totalSlices) return;
+      const tick = document.createElement("div");
+      tick.className = "slice-tick";
+      tick.style.top = (vpState.totalSlices <= 1 ? 50 : (k / maxIdx) * 100) + "%";
+      railTrack.appendChild(tick);
+    });
+  }
+
+  function voxelToSvgPx(i, j) {
+    const v = vpState.currentView;
+    if (!v) return [0, 0];
+    const vw = v.voxel_window || [0, v.cols - 1, 0, v.rows - 1];
+    const spanI = Math.max(1, vw[1] - vw[0] + 1);
+    const spanJ = Math.max(1, vw[3] - vw[2] + 1);
+    const x = ((i - vw[0]) / spanI) * v.width_px;
+    const y = ((j - vw[2]) / spanJ) * v.height_px;
+    return [x, y];
+  }
+
+  function svgPxToVoxel(px, py) {
+    const v = vpState.currentView;
+    const vw = v.voxel_window || [0, v.cols - 1, 0, v.rows - 1];
+    const spanI = Math.max(1, vw[1] - vw[0] + 1);
+    const spanJ = Math.max(1, vw[3] - vw[2] + 1);
+    const i = Math.max(0, Math.min(v.cols - 1, vw[0] + (px / v.width_px) * spanI));
+    const j = Math.max(0, Math.min(v.rows - 1, vw[2] + (py / v.height_px) * spanJ));
+    return [Number(i.toFixed(2)), Number(j.toFixed(2)), v.slice_index || 0];
+  }
+
+  function svgPxToPatientMm(px, py) {
+    const v = vpState.currentView;
+    const aff = v && v.patient_point_at;
+    if (!aff || !aff.pixel_origin || !aff.column_step_mm || !aff.row_step_mm) return null;
+    const o = aff.pixel_origin;
+    const cs = aff.column_step_mm;
+    const rs = aff.row_step_mm;
+    return [
+      Number((o.x + px * cs[0] + py * rs[0]).toFixed(3)),
+      Number((o.y + px * cs[1] + py * rs[1]).toFixed(3)),
+      Number((o.z + px * cs[2] + py * rs[2]).toFixed(3)),
+    ];
+  }
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.keys(attrs).forEach(function(k){ el.setAttribute(k, String(attrs[k])); });
+    return el;
+  }
+
+  function drawSvgOverlay() {
+    while (vpSvg.firstChild) vpSvg.removeChild(vpSvg.firstChild);
+    const v = vpState.currentView;
+    if (!v) return;
+
+    // 1. Agent FOV crop box + marks if matching current slice
+    const hi = vpState.agentHighlight;
+    if (hi && (hi.slice_index === undefined || hi.slice_index === v.slice_index)) {
+      if (hi.voxel_window && (hi.voxel_window[0] > 0 || hi.voxel_window[2] > 0 || hi.voxel_window[1] < v.cols - 1 || hi.voxel_window[3] < v.rows - 1)) {
+        const p0 = voxelToSvgPx(hi.voxel_window[0], hi.voxel_window[2]);
+        const p1 = voxelToSvgPx(hi.voxel_window[1] + 1, hi.voxel_window[3] + 1);
+        const rx = p0[0], ry = p0[1], rw = Math.max(14, p1[0] - p0[0]), rh = Math.max(14, p1[1] - p0[1]);
+        vpSvg.appendChild(svgEl("rect", {
+          x: rx, y: ry, width: rw, height: rh,
+          fill: "rgba(86, 168, 255, 0.08)",
+          stroke: "#56a8ff", "stroke-width": 2, "stroke-dasharray": "6 4"
+        }));
+        const lbl = svgEl("text", {
+          x: Math.max(6, rx), y: Math.max(16, ry - 6),
+          fill: "#56a8ff", "font-size": "12", "font-family": "monospace", "font-weight": "600"
+        });
+        lbl.textContent = hi.label || "Agent FOV";
+        vpSvg.appendChild(lbl);
+      }
+      (hi.marks || []).forEach(function(mk){
+        if (mk.pixel && hi.isFullSlice) {
+          const mx = mk.pixel.column, my = mk.pixel.row;
+          vpSvg.appendChild(svgEl("circle", { cx: mx, cy: my, r: 6, fill: "none", stroke: "#56a8ff", "stroke-width": 2 }));
+        }
+      });
+    }
+
+    // The overlay is drawn in image pixels and the image may be shown enlarged:
+    // keep labels and strokes at a constant on-screen size.
+    const ui = Math.max(0.25, v.width_px / (vpSvg.getBoundingClientRect().width || v.width_px));
+    // 2. Drawn hand-instrument calipers on this slice / plane / series
+    if (!vpState.hideMarks) vpState.manualMeasurements.forEach(function(item){
+      if (item.hidden) return;
+      if (item.sliceIndex !== v.slice_index) return;
+      if (vpState.nPhases > 1 && item.phase !== vpState.phase) return;
+      if (item.plane && item.plane !== v.plane) return;
+      if (item.seriesUid && v.series_uid && item.seriesUid !== v.series_uid) return;
+      (item.lines || []).forEach(function(ln, idx){
+        vpSvg.appendChild(svgEl("line", {
+          x1: ln[0][0], y1: ln[0][1], x2: ln[1][0], y2: ln[1][1],
+          stroke: idx === 0 ? "#52c993" : "#ebb44c", "stroke-width": 2 * ui
+        }));
+      });
+      if (item.circle) {
+        vpSvg.appendChild(svgEl("circle", {
+          cx: item.circle.cx, cy: item.circle.cy, r: item.circle.r,
+          fill: "rgba(82, 201, 147, 0.12)", stroke: "#52c993", "stroke-width": 1.8 * ui
+        }));
+      }
+      if (item.anchor) {
+        // Put the label on the left of its anchor when it would run off the right edge.
+        const flip = item.anchor[0] + (6 + 7.8 * item.summary.length) * ui > v.width_px;
+        const t = svgEl("text", {
+          x: item.anchor[0] + (flip ? -6 : 6) * ui, y: Math.max(16 * ui, item.anchor[1] - 6 * ui),
+          fill: "#52c993", "font-size": String(12.5 * ui), "font-family": "monospace", "font-weight": "600",
+          "text-anchor": flip ? "end" : "start"
+        });
+        t.textContent = item.summary;
+        vpSvg.appendChild(t);
+      }
+    });
+
+    // 3. In-progress click points
+    vpState.clicks.forEach(function(pt, idx){
+      vpSvg.appendChild(svgEl("circle", { cx: pt.x, cy: pt.y, r: 4, fill: "#56a8ff" }));
+      if (idx > 0) {
+        const prev = vpState.clicks[idx - 1];
+        vpSvg.appendChild(svgEl("line", {
+          x1: prev.x, y1: prev.y, x2: pt.x, y2: pt.y,
+          stroke: "#56a8ff", "stroke-width": 1.5, "stroke-dasharray": "4 3"
+        }));
+      }
+    });
+  }
+
+  // Hand-instrument click handling
+  function setActiveTool(name) {
+    vpState.tool = name;
+    vpState.clicks = [];
+    vpSvg.setAttribute("data-tool", name);
+    document.querySelectorAll(".tool-btn[data-tool]").forEach(function(b){
+      b.setAttribute("aria-pressed", b.getAttribute("data-tool") === name ? "true" : "false");
+    });
+    const hints = {
+      scroll: "Scroll mode: use wheel or slider to browse slices.",
+      distance: "Distance caliper: click 2 endpoints on the slice.",
+      bidimensional: "Bidimensional caliper: click 2 long-axis points, then 2 perpendicular short-axis points.",
+      angle: "Angle tool: click arm 1, vertex, then arm 2.",
+      cobb: "Cobb angle: click 2 points on upper endplate, then 2 points on lower endplate.",
+      roi: "ROI density: click the center of the region to measure mean / SD / min / max.",
+      probe: "Probe: click one point to read its voxel value (one voxel is noisy; use ROI for a mean).",
+      segment: "Seed segmentation: click inside a CT structure/nodule to grow a connected HU mask."
+    };
+    paletteReadout.textContent = hints[name] || ("Selected " + name);
+    drawSvgOverlay();
+  }
+
+  document.querySelectorAll(".tool-btn[data-tool]").forEach(function(btn){
+    btn.addEventListener("click", function(){ setActiveTool(btn.getAttribute("data-tool")); });
+  });
+
+  vpSvg.addEventListener("click", function(e){
+    if (!vpState.currentView || vpState.tool === "scroll") return;
+    if (vpState.currentView.tiles && vpState.currentView.tiles.length > 0) {
+      paletteReadout.textContent = "Switch from montage to a single slice before measuring.";
+      return;
+    }
+    const rect = vpSvg.getBoundingClientRect();
+    const sx = ((e.clientX - rect.left) / rect.width) * vpState.currentView.width_px;
+    const sy = ((e.clientY - rect.top) / rect.height) * vpState.currentView.height_px;
+    const ptMm = svgPxToPatientMm(sx, sy);
+    if (!ptMm && vpState.currentView.plane && vpState.currentView.plane !== "axial") {
+      paletteReadout.textContent = "Plane mapping unavailable for this view; switch to axial to measure.";
+      return;
+    }
+    const vox = svgPxToVoxel(sx, sy);
+    vpState.clicks.push({ x: sx, y: sy, voxel: vox, patientMm: ptMm });
+    drawSvgOverlay();
+
+    const t = vpState.tool;
+    const c = vpState.clicks;
+    const viewId = vpState.currentView.view_id;
+    const seriesUid = vpState.currentView.series_uid || vpState.seriesUid || null;
+    const sl = vpState.currentView.slice_index;
+    // The phase of the view that was clicked, fixed now: cine may move on before the reply.
+    const clickPhase = vpState.currentView.phase || 0;
+    const usePatient = Boolean(c[0] && c[0].patientMm);
+    const frame = usePatient ? "patient" : "voxel";
+    const pt = function(item) { return usePatient ? item.patientMm : item.voxel; };
+
+    if (t === "distance" && c.length === 2) {
+      vpState.clicks = [];
+      callTool("measure_distance", {
+        p1: pt(c[0]), p2: pt(c[1]), frame: frame, view_id: viewId, series_uid: seriesUid
+      })
+        .then(function(res){
+          const txt = res.mm.toFixed(1) + " mm";
+          recordManualMeasurement(clickPhase, res, txt, sl, [[[c[0].x, c[0].y], [c[1].x, c[1].y]]], [c[1].x, c[1].y], null);
+        }).catch(showToolErr);
+    } else if (t === "bidimensional" && c.length === 4) {
+      vpState.clicks = [];
+      callTool("measure_bidimensional", {
+        points: [pt(c[0]), pt(c[1]), pt(c[2]), pt(c[3])],
+        frame: frame, view_id: viewId, series_uid: seriesUid
+      }).then(function(res){
+        const txt = res.long_mm.toFixed(1) + " × " + res.short_mm.toFixed(1) + " mm";
+        recordManualMeasurement(clickPhase, res, txt, sl, [[[c[0].x, c[0].y], [c[1].x, c[1].y]], [[c[2].x, c[2].y], [c[3].x, c[3].y]]], [c[1].x, c[1].y], null);
+      }).catch(showToolErr);
+    } else if (t === "angle" && c.length === 3) {
+      vpState.clicks = [];
+      callTool("measure_angle", {
+        p1: pt(c[0]), vertex: pt(c[1]), p2: pt(c[2]),
+        frame: frame, view_id: viewId, series_uid: seriesUid
+      }).then(function(res){
+        const txt = res.degrees.toFixed(1) + "°";
+        recordManualMeasurement(clickPhase, res, txt, sl, [[[c[1].x, c[1].y], [c[0].x, c[0].y]], [[c[1].x, c[1].y], [c[2].x, c[2].y]]], [c[1].x, c[1].y], null);
+      }).catch(showToolErr);
+    } else if (t === "cobb" && c.length === 4) {
+      vpState.clicks = [];
+      callTool("measure_cobb", {
+        line1: [pt(c[0]), pt(c[1])], line2: [pt(c[2]), pt(c[3])],
+        frame: frame, view_id: viewId, series_uid: seriesUid
+      }).then(function(res){
+        const txt = "Cobb " + res.degrees.toFixed(1) + "°";
+        recordManualMeasurement(clickPhase, res, txt, sl, [[[c[0].x, c[0].y], [c[1].x, c[1].y]], [[c[2].x, c[2].y], [c[3].x, c[3].y]]], [c[1].x, c[1].y], null);
+      }).catch(showToolErr);
+    } else if (t === "roi" && c.length === 1) {
+      vpState.clicks = [];
+      const roiPhase = vpState.nPhases > 1 ? clickPhase : null;
+      const roiPromise = usePatient
+        ? callTool("measure_roi", { center_mm: c[0].patientMm, radius_mm: 10.0, series_uid: seriesUid, phase: roiPhase })
+        : callTool("measure_distance", { p1: c[0].voxel, p2: c[0].voxel, frame: "voxel", series_uid: seriesUid })
+            .then(function(d){ return callTool("measure_roi", { center_mm: d.p1_mm, radius_mm: 10.0, series_uid: seriesUid, phase: roiPhase }); });
+      roiPromise
+        .then(function(res){
+          const unit = res.unit || "HU";
+          const txt = "ROI " + res.mean.toFixed(1) + " ± " + res.std.toFixed(1) + " " + unit;
+          const colStep = vpState.currentView.patient_point_at && vpState.currentView.patient_point_at.column_step_mm;
+          const mmPerPx = colStep ? Math.hypot(colStep[0], colStep[1], colStep[2]) : ((vpState.currentView.spacing_mm && vpState.currentView.spacing_mm[1]) || 1.0);
+          const rPx = 10.0 / Math.max(0.05, mmPerPx);
+          recordManualMeasurement(clickPhase, res, txt, sl, [], [c[0].x + rPx, c[0].y], { cx: c[0].x, cy: c[0].y, r: Math.max(8, rPx) });
+        }).catch(showToolErr);
+    } else if (t === "probe" && c.length === 1) {
+      vpState.clicks = [];
+      if (!usePatient) { showToolErr(new Error("this view has no patient mapping; switch to axial to probe")); return; }
+      callTool("measure_probe", { point_mm: c[0].patientMm, series_uid: seriesUid, phase: vpState.nPhases > 1 ? clickPhase : null, view_id: viewId })
+        .then(function(res){
+          const txt = res.value.toFixed(1) + " " + res.unit;
+          recordManualMeasurement(clickPhase, res, txt, sl, [], [c[0].x, c[0].y], { cx: c[0].x, cy: c[0].y, r: 5 });
+        }).catch(showToolErr);
+    } else if (t === "segment" && c.length === 1) {
+      vpState.clicks = [];
+      const segPhase = vpState.nPhases > 1 ? clickPhase : null;
+      const segPayload = usePatient
+        ? { seed_mm: c[0].patientMm, hu_min: -350.0, hu_max: 350.0, max_radius_mm: 25.0, label: "hand seed", series_uid: seriesUid, phase: segPhase }
+        : { seed_voxel: [Math.round(c[0].voxel[0]), Math.round(c[0].voxel[1]), Math.round(c[0].voxel[2])], hu_min: -350.0, hu_max: 350.0, max_radius_mm: 25.0, label: "hand seed", series_uid: seriesUid, phase: segPhase };
+      paletteReadout.textContent = "Growing 3-D connected region…";
+      callTool("segment_region", segPayload).then(function(res){
+        vpState.overlayMaskId = res.mask_id;
+        vpState.overlayPhase = clickPhase;
+        const txt = res.equivalent_diameter_mm.toFixed(1) + " mm eq · " + res.volume_mm3.toFixed(0) + " mm³";
+        recordManualMeasurement(clickPhase, res, txt, sl, [], [c[0].x, c[0].y], null);
+        renderFullSlice();
+      }).catch(showToolErr);
+    }
+  });
+
+  function showToolErr(err) {
+    vpState.clicks = [];
+    drawSvgOverlay();
+    paletteReadout.textContent = "Instrument refused: " + err.message;
+  }
+
+  function recordManualMeasurement(phase, res, summaryText, sliceIndex, lines, anchor, circle) {
+    vpState.manualMeasurements.push({
+      measurement_id: res.measurement_id,
+      summary: summaryText,
+      kind: res.kind,
+      raw: res,
+      sliceIndex: sliceIndex,
+      plane: vpState.currentView ? vpState.currentView.plane : "axial",
+      seriesUid: (vpState.currentView && vpState.currentView.series_uid) || vpState.seriesUid || null,
+      lines: lines,
+      anchor: anchor,
+      circle: circle,
+      phase: phase,
+      hidden: false,
+    });
+    renderMeasList();
+    sessionMeasCount.textContent = vpState.manualMeasurements.length + " manual measurement" + (vpState.manualMeasurements.length === 1 ? "" : "s") + " (" + res.measurement_id + ")";
+    paletteReadout.textContent = "Measured " + summaryText + " → " + res.measurement_id + " (available in Correct dropdown)";
+    drawSvgOverlay();
+    renderFindingsPanel();
+  }
+
+  document.getElementById("btn-clear-overlay").addEventListener("click", function(){
+    vpState.clicks = [];
+    vpState.agentHighlight = null;
+    vpState.overlayMaskId = null;
+    loupe.hidden = true;
+    renderFullSlice();
+  });
+
+  document.getElementById("loupe-close").addEventListener("click", function(){
+    loupe.hidden = true;
+  });
+
+  async function exportAnnotations(stow) {
+    const measIds = vpState.manualMeasurements.map(function(m){ return m.measurement_id; }).filter(Boolean);
+    const maskIds = Array.from(new Set(
+      vpState.manualMeasurements
+        .map(function(m){ return m.raw && (m.raw.mask_id || m.raw.artifact_id); })
+        .filter(Boolean)
+    ));
+    if (!measIds.length && !maskIds.length) {
+      paletteReadout.textContent = "Measure or segment on the canvas first (D / B / G / O / S) before exporting hand annotations.";
+      return;
+    }
+    paletteReadout.textContent = "Exporting DICOM annotations…";
+    const payload = { measurement_ids: measIds, mask_ids: maskIds };
+    try {
+      if (stow) {
+        const result = await callTool("export_annotations", { ...payload, stow: true });
+        paletteReadout.textContent = result.note;
+        return;
+      }
+      const response = await fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/annotations/download", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(body.detail?.message || body.detail || "Export failed");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "radion-annotations.zip";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      paletteReadout.textContent = "DICOM export ready. Check your downloads.";
+    } catch (error) { showToolErr(error); }
+  }
+  document.getElementById("btn-export-dicom").addEventListener("click", () => exportAnnotations(false));
+  document.getElementById("btn-send-dicom")?.addEventListener("click", () => exportAnnotations(true));
+
+  // Wheel & controls on viewport
+  document.getElementById("vp-canvas-box").addEventListener("wheel", function(e){
+    if (vpState.totalSlices <= 1) return;
+    e.preventDefault();
+    const delta = e.deltaY > 0 ? 1 : -1;
+    vpState.sliceIndex = Math.max(0, Math.min(vpState.totalSlices - 1, (vpState.sliceIndex || 0) + delta));
+    scheduleRenderSlice();
+  }, { passive: false });
+
+  sliceSlider.addEventListener("input", function(){
+    vpState.sliceIndex = parseInt(sliceSlider.value, 10) || 0;
+    scheduleRenderSlice();
+  });
+
+  railTrack.addEventListener("click", function(e){
+    if (vpState.totalSlices <= 1) return;
+    const r = railTrack.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    vpState.sliceIndex = Math.round(frac * (vpState.totalSlices - 1));
+    scheduleRenderSlice();
+  });
+
+  document.getElementById("vp-plane").addEventListener("change", function(e){
+    vpState.plane = e.target.value;
+    vpState.totalSlices = planeTotalCount(vpState.plane);
+    vpState.sliceIndex = vpState.totalSlices > 1 ? Math.floor(vpState.totalSlices / 2) : 0;
+    sliceSlider.max = String(Math.max(0, vpState.totalSlices - 1));
+    railMax.textContent = String(Math.max(0, vpState.totalSlices - 1));
+    sliceSlider.value = String(vpState.sliceIndex);
+    renderFullSlice();
+  });
+  document.getElementById("vp-window").addEventListener("change", function(e){
+    vpState.window = e.target.value;
+    renderFullSlice();
+  });
+  const seriesSel = document.getElementById("vp-series");
+  if (seriesSel) {
+    seriesSel.addEventListener("change", function(){
+      vpState.seriesUid = seriesSel.value;
+      vpState.sliceIndex = null;
+      initViewport();
+    });
+  }
+
+  // -- Time (4D), cine, display toggles, marks list --------------------------
+  const STUDY_MODALITY = {{ study.modality | tojson }};
+  const PRESET_KEYS = { "1": "lung", "2": "soft_tissue", "3": "bone", "4": "brain", "5": "abdomen", "0": "auto", "6": "auto" };
+
+  function setPhase(p) {
+    if (vpState.nPhases <= 1) return;
+    vpState.phase = ((p % vpState.nPhases) + vpState.nPhases) % vpState.nPhases;
+    scheduleRenderSlice();
+  }
+  phaseSlider.addEventListener("input", function(){ setPhase(parseInt(phaseSlider.value, 10) || 0); });
+
+  function stopCine() {
+    if (vpState.cine) { clearInterval(vpState.cine); vpState.cine = null; }
+    cineBtn.setAttribute("aria-pressed", "false");
+  }
+  function cineStep() {
+    if (vpState.rendering) return;   // never queue renders behind a slow one
+    if (vpState.nPhases > 1 && cineAxis.value === "phase") {
+      vpState.phase = (vpState.phase + 1) % vpState.nPhases;
+    } else if (vpState.totalSlices > 1) {
+      vpState.sliceIndex = ((vpState.sliceIndex || 0) + 1) % vpState.totalSlices;
+    } else { stopCine(); return; }
+    renderFullSlice();
+  }
+  function startCine() {
+    if (vpState.cine) return;
+    const fps = parseInt(document.getElementById("cine-fps").value, 10) || 5;
+    vpState.cine = setInterval(cineStep, Math.round(1000 / fps));
+    cineBtn.setAttribute("aria-pressed", "true");
+  }
+  function toggleCine() { if (vpState.cine) stopCine(); else startCine(); }
+  cineBtn.addEventListener("click", toggleCine);
+  document.getElementById("cine-fps").addEventListener("change", function(){ if (vpState.cine) { stopCine(); startCine(); } });
+
+  function setInvert(on) {
+    vpState.invert = on;
+    vpImg.classList.toggle("is-inverted", on);
+    document.getElementById("btn-invert").setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  function setHideMarks(on) {
+    vpState.hideMarks = on;
+    document.getElementById("btn-hide-marks").setAttribute("aria-pressed", on ? "true" : "false");
+    drawSvgOverlay();
+  }
+  document.getElementById("btn-invert").addEventListener("click", function(){ setInvert(!vpState.invert); });
+  document.getElementById("btn-hide-marks").addEventListener("click", function(){ setHideMarks(!vpState.hideMarks); });
+  document.getElementById("btn-keys").addEventListener("click", function(){ keysDialog.showModal(); });
+
+  function setWindow(name) {
+    if (STUDY_MODALITY !== "CT" && name !== "auto") {
+      paletteReadout.textContent = "Window presets are Hounsfield windows: they apply to CT only.";
+      return;
+    }
+    vpState.window = name;
+    windowSel.value = name;
+    renderFullSlice();
+  }
+
+  function jumpToMeasurement(item) {
+    stopCine();
+    if ((item.plane || "axial") !== "axial") {
+      paletteReadout.textContent = "That mark is on a " + item.plane + " section: switch the plane to see it.";
+      return;
+    }
+    if (item.seriesUid && item.seriesUid !== vpState.seriesUid) {
+      paletteReadout.textContent = "That mark is on another series: pick it in the series list.";
+      return;
+    }
+    vpState.plane = "axial";
+    document.getElementById("vp-plane").value = "axial";
+    vpState.totalSlices = planeTotalCount("axial");
+    vpState.sliceIndex = item.sliceIndex;
+    if (vpState.nPhases > 1 && typeof item.phase === "number") vpState.phase = item.phase;
+    renderFullSlice();
+  }
+  function renderMeasList() {
+    const items = vpState.manualMeasurements;
+    measRows.innerHTML = "";
+    measEmpty.hidden = items.length > 0;
+    measRows.hidden = items.length === 0;
+    measTotal.textContent = items.length
+      ? (items.length + " · " + items.filter(function(i){ return !i.hidden; }).length + " shown")
+      : "none yet";
+    items.forEach(function(item, idx){
+      const li = document.createElement("li");
+      li.setAttribute("data-hidden", item.hidden ? "true" : "false");
+      const jump = document.createElement("button");
+      jump.type = "button"; jump.className = "meas-jump";
+      jump.textContent = (item.kind || "measurement") + " · " + item.summary;
+      jump.title = "Go to slice " + item.sliceIndex + " (" + item.measurement_id + ")";
+      jump.addEventListener("click", function(){ jumpToMeasurement(item); });
+      const where = document.createElement("span");
+      where.className = "meas-where";
+      where.textContent = "sl " + item.sliceIndex + (vpState.nPhases > 1 && typeof item.phase === "number" ? " · t" + (item.phase + 1) : "");
+      const hide = document.createElement("button");
+      hide.type = "button"; hide.className = "meas-act";
+      hide.textContent = item.hidden ? "Show" : "Hide";
+      hide.setAttribute("aria-label", (item.hidden ? "Show " : "Hide ") + item.summary);
+      hide.addEventListener("click", function(){ item.hidden = !item.hidden; renderMeasList(); drawSvgOverlay(); });
+      const del = document.createElement("button");
+      del.type = "button"; del.className = "meas-act";
+      del.textContent = "\u00d7";
+      del.title = "Remove from this list and from the export. The measurement stays in the run ledger.";
+      del.setAttribute("aria-label", "Remove " + item.summary);
+      del.addEventListener("click", function(){
+        vpState.manualMeasurements.splice(idx, 1);
+        sessionMeasCount.textContent = vpState.manualMeasurements.length + " manual measurement" + (vpState.manualMeasurements.length === 1 ? "" : "s");
+        renderMeasList(); drawSvgOverlay(); renderFindingsPanel();
+      });
+      li.appendChild(jump); li.appendChild(where); li.appendChild(hide); li.appendChild(del);
+      measRows.appendChild(li);
+    });
+  }
+
+  // Live Viewport <-> OHIF toggle
+  const tabLiveVp = document.getElementById("tab-live-vp");
+  const tabOhifVp = document.getElementById("tab-ohif-vp");
+  const liveVpContainer = document.getElementById("live-vp-container");
+  const ohifIframe = document.getElementById("ohif-iframe");
+
+  tabLiveVp.addEventListener("click", function(){
+    tabLiveVp.setAttribute("aria-selected", "true");
+    tabOhifVp.setAttribute("aria-selected", "false");
+    liveVpContainer.hidden = false;
+    ohifIframe.hidden = true;
+  });
+  tabOhifVp.addEventListener("click", function(){
+    tabLiveVp.setAttribute("aria-selected", "false");
+    tabOhifVp.setAttribute("aria-selected", "true");
+    liveVpContainer.hidden = true;
+    if (!ohifIframe.getAttribute("src")) {
+      ohifIframe.setAttribute("src", ohifIframe.getAttribute("data-src"));
+    }
+    ohifIframe.hidden = false;
+  });
+
+  // Right-pane tabs
+  function switchPanel(panelId) {
+    document.querySelectorAll(".pane-tab").forEach(function(t){
+      t.setAttribute("aria-selected", t.getAttribute("data-panel") === panelId ? "true" : "false");
+    });
+    document.querySelectorAll(".pane-body").forEach(function(p){
+      p.hidden = p.id !== panelId;
+    });
+  }
+  document.querySelectorAll(".pane-tab").forEach(function(t){
+    t.addEventListener("click", function(){ switchPanel(t.getAttribute("data-panel")); });
+  });
+
+  // Step timeline rendering & "where the agent looked" synchronization
+  const stepListEl = document.getElementById("step-list");
+  const countStepsEl = document.getElementById("count-steps");
+
+  function summarizeStep(call) {
+    const r = call.result || {};
+    if (call.error_code || r.error) {
+      const err = r.error || r;
+      return "Refused (" + (call.error_code || err.code || "error") + "): " + (err.message || "");
+    }
+    switch (call.tool) {
+      case "render_view": {
+        if (r.tiles && r.tiles.length) {
+          return "Montage of " + r.tiles.length + " slices (s" + r.tiles[0].slice_index + "–s" + r.tiles[r.tiles.length - 1].slice_index + ")";
+        }
+        const vw = r.voxel_window || [];
+        const isCrop = r.cols && vw.length === 4 && (vw[0] > 0 || vw[2] > 0 || vw[1] < r.cols - 1 || vw[3] < r.rows - 1);
+        return (r.projection ? "Projection" : ((r.plane || "axial") + " slice " + r.slice_index)) +
+          (isCrop ? " · zoomed FOV crop" : " · full FOV") +
+          (r.overlay ? " · mask overlay" : "");
+      }
+      case "measure_mask":
+        return Number(r.equivalent_diameter_mm || 0).toFixed(1) + " mm eq. diameter · " + Number(r.volume_mm3 || 0).toFixed(0) + " mm³ (" + r.measurement_id + ")";
+      case "measure_bidimensional":
+        return Number(r.long_mm || 0).toFixed(1) + " × " + Number(r.short_mm || 0).toFixed(1) + " mm on slice " + r.slice_index + " (" + r.measurement_id + ")";
+      case "measure_distance":
+        return Number(r.mm || 0).toFixed(1) + " mm (" + r.measurement_id + ")";
+      case "measure_roi":
+        return "Mean " + Number(r.mean || 0).toFixed(1) + " " + (r.unit || "HU") + " (SD " + Number(r.std || 0).toFixed(1) + ")";
+      case "propose_finding":
+        return ((r.concept && r.concept.display) || "Finding") + ": " + (r.text || "grounded claim");
+      case "draft_report":
+        return "Grounded report drafted (" + ((r.impression && r.impression.length) || 0) + " impression line(s))";
+      case "get_evidence":
+        return ((r.findings && r.findings.length) || 0) + " pipeline finding(s), " + ((r.observations && r.observations.length) || 0) + " observation(s)";
+      case "check_quality":
+        return (r.items || []).map(function(c){ return c.check + ":" + c.status; }).join(", ") || "geometry checked";
+      default:
+        return call.tool + " completed";
+    }
+  }
+
+  function registerStepVisitedSlices(call) {
+    const r = call.result || {};
+    if (call.tool === "render_view") {
+      if (Array.isArray(r.tiles) && r.tiles.length) {
+        r.tiles.forEach(function(t){ vpState.visitedSlices.add(t.slice_index); });
+      } else if (typeof r.slice_index === "number") {
+        vpState.visitedSlices.add(r.slice_index);
+      }
+    } else if (typeof r.slice_index === "number") {
+      vpState.visitedSlices.add(r.slice_index);
+    } else if (Array.isArray(r.centroid_voxel) && r.centroid_voxel.length >= 1) {
+      vpState.visitedSlices.add(Math.round(r.centroid_voxel[0]));
+    }
+  }
+
+  function focusStepOnViewport(call) {
+    const r = call.result || {};
+    document.querySelectorAll(".step-item").forEach(function(el){
+      el.classList.toggle("is-active", Number(el.getAttribute("data-seq")) === call.seq);
+    });
+    if (call.tool === "render_view" && r.view_url) {
+      if (Array.isArray(r.tiles) && r.tiles.length) {
+        loupeLabel.textContent = "#" + String(call.seq).padStart(2, "0") + " montage (" + r.tiles.length + " tiles)";
+        loupeImg.src = r.view_url;
+        loupe.hidden = false;
+        updateSliceRail();
+        return;
+      }
+      const vw = r.voxel_window || [];
+      const isCrop = r.cols && vw.length === 4 && (vw[0] > 0 || vw[2] > 0 || vw[1] < r.cols - 1 || vw[3] < r.rows - 1);
+      vpState.agentHighlight = {
+        slice_index: r.slice_index,
+        voxel_window: vw,
+        marks: r.marks || [],
+        isFullSlice: !isCrop,
+        label: "#" + String(call.seq).padStart(2, "0") + " agent FOV" + (r.overlay ? " + mask" : ""),
+      };
+      if (isCrop || r.overlay) {
+        loupeLabel.textContent = "#" + String(call.seq).padStart(2, "0") + " exact agent view (s" + r.slice_index + ")";
+        loupeImg.src = r.view_url;
+        loupe.hidden = false;
+      } else {
+        loupe.hidden = true;
+      }
+      if (r.window && r.window.preset && document.querySelector('#vp-window option[value="' + r.window.preset + '"]')) {
+        vpState.window = r.window.preset;
+        document.getElementById("vp-window").value = r.window.preset;
+      }
+      // Follow the agent through time too: its marks belong to the time point it rendered.
+      const phaseMoved = vpState.nPhases > 1 && typeof r.phase === "number"
+        && r.phase >= 0 && r.phase < vpState.nPhases && r.phase !== vpState.phase;
+      if (phaseMoved) vpState.phase = r.phase;
+      if (typeof r.slice_index === "number" && r.slice_index !== vpState.sliceIndex) {
+        vpState.sliceIndex = r.slice_index;
+        renderFullSlice();
+      } else if (phaseMoved) {
+        renderFullSlice();
+      } else {
+        drawSvgOverlay();
+      }
+    } else if (typeof r.slice_index === "number") {
+      vpState.sliceIndex = r.slice_index;
+      renderFullSlice();
+    } else if (Array.isArray(r.centroid_voxel) && r.centroid_voxel.length >= 1) {
+      vpState.sliceIndex = Math.round(r.centroid_voxel[0]);
+      renderFullSlice();
+    }
+  }
+
+  function appendStepDom(call, autoFollow) {
+    const empty = document.getElementById("steps-empty");
+    if (empty) empty.remove();
+    if (stepListEl.querySelector('[data-seq="' + call.seq + '"]')) return;
+
+    registerStepVisitedSlices(call);
+    const li = document.createElement("li");
+    li.className = "step-item";
+    li.setAttribute("data-seq", String(call.seq));
+
+    const r = call.result || {};
+    const thumbHtml = (call.tool === "render_view" && r.view_url)
+      ? '<img class="step-thumb" src="' + r.view_url + '" alt="Step ' + call.seq + ' view">'
+      : "";
+    li.innerHTML =
+      '<div class="step-head">' +
+        '<span class="step-seq">#' + String(call.seq).padStart(2, "0") + '</span>' +
+        '<span class="step-tool">' + call.tool + '</span>' +
+        '<span class="step-ms">' + Math.round(call.ms || 0) + ' ms</span>' +
+      '</div>' +
+      '<div class="step-detail">' +
+        thumbHtml +
+        '<span>' + summarizeStep(call) + '</span>' +
+      '</div>';
+
+    li.addEventListener("click", function(){ focusStepOnViewport(call); });
+    stepListEl.appendChild(li);
+    countStepsEl.textContent = String(stepListEl.querySelectorAll(".step-item").length);
+    updateSliceRail();
+
+    if (autoFollow && document.getElementById("vp-follow-agent").checked) {
+      focusStepOnViewport(call);
+      li.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function hydrateInitialCalls() {
+    stepListEl.querySelectorAll(".step-item").forEach(function(n){ n.remove(); });
+    vpState.visitedSlices.clear();
+    recordedCalls.forEach(function(c, idx){
+      appendStepDom(c, idx === recordedCalls.length - 1);
+    });
+  }
+
+  // SSE subscription for live run steps
+  function subscribeRunEvents(runId) {
+    if (vpState.sse) {
+      vpState.sse.close();
+      vpState.sse = null;
+    }
+    const dot = document.getElementById("run-dot");
+    const statusText = document.getElementById("run-status-text");
+    dot.className = "pulse-dot is-live";
+    statusText.textContent = "Agent working live (" + runId + ")…";
+    const replayLink = document.getElementById("replay-link");
+    if (replayLink) {
+      replayLink.href = "/runs/" + encodeURIComponent(runId) + "/replay";
+      replayLink.hidden = false;
+    }
+
+    const cursor = recordedCalls.at(-1)?.seq || 0;
+    const es = new EventSource("/ui/runs/" + encodeURIComponent(runId) + "/events?cursor=" + cursor);
+    document.getElementById("cancel-session").hidden = false;
+    vpState.sse = es;
+
+    es.addEventListener("step", function(ev){
+      const call = JSON.parse(ev.data);
+      recordedCalls.push(call);
+      appendStepDom(call, true);
+      refreshChecklist(runId);
+      statusText.textContent = "Step #" + call.seq + " · " + call.tool;
+    });
+
+    es.addEventListener("findings", function(ev){
+      const fList = JSON.parse(ev.data);
+      if (!activeRun) activeRun = { run_id: runId };
+      activeRun.findings = fList;
+      renderFindingsPanel();
+    });
+
+    es.addEventListener("done", function(ev){
+      const done = JSON.parse(ev.data);
+      if (done.status === "timeout") {
+        subscribeRunEvents(runId);
+        return;
+      }
+      es.close();
+      vpState.sse = null;
+      document.getElementById("cancel-session").hidden = true;
+      activeRun = Object.assign(activeRun || {}, done);
+      const fbBanner = document.getElementById("fallback-banner");
+      const fbText = document.getElementById("fallback-text");
+      if (done.fallback) {
+        dot.className = "pulse-dot is-warn";
+        fbText.textContent = done.fallback;
+        fbBanner.hidden = false;
+        statusText.textContent = "Completed via scripted fallback · " + ((done.cost && done.cost.calls) || recordedCalls.length) + " calls";
+      } else if (done.status !== "answered") {
+        dot.className = "pulse-dot is-warn";
+        statusText.textContent = done.status + (done.note ? ": " + done.note : "");
+      } else {
+        dot.className = "pulse-dot is-done";
+        statusText.textContent = "Completed · " + ((done.cost && done.cost.calls) || recordedCalls.length) + " calls · " + ((done.cost && done.cost.seconds) || 0) + " s";
+      }
+      renderFindingsPanel();
+      refreshReportDraft();
+      refreshChecklist(runId);
+    });
+
+    es.onerror = function(){
+      statusText.textContent = "Reconnecting to session " + runId + "…";
+    };
+  }
+
+  document.getElementById("cancel-session").addEventListener("click", async function() {
+    const runId = activeRun?.run_id;
+    if (!runId) return;
+    try {
+      const response = await fetch("/ui/sessions/" + encodeURIComponent(runId) + "/cancel", { method: "POST" });
+      if (!response.ok) throw new Error("Cancellation failed");
+      document.getElementById("run-status-text").textContent = "Cancellation requested…";
+    } catch (error) {
+      document.getElementById("run-status-text").textContent = String(error);
+    }
+  });
+
+  // Prompt chips + Run Agent form
+  document.querySelectorAll(".chip[data-prompt]").forEach(function(ch){
+    ch.addEventListener("click", function(){
+      document.getElementById("agent-request").value = ch.getAttribute("data-prompt");
+    });
+  });
+
+  document.getElementById("agent-run-form").addEventListener("submit", function(e){
+    e.preventDefault();
+    const reqVal = document.getElementById("agent-request").value.trim() || "Full systematic read";
+    const engine = document.getElementById("agent-engine").value;
+    recordedCalls = [];
+    stepListEl.innerHTML = "";
+    document.getElementById("fallback-banner").hidden = true;
+    renderChecklist(emptyChecklist(), []);
+    switchPanel("panel-steps");
+
+    fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent: engine, request: reqVal }),
+    })
+      .then(async function(r){
+        const response = await r.json();
+        if (!r.ok) throw new Error(response.detail || "Run could not start");
+        return response;
+      })
+      .then(function(started){
+        activeRun = { run_id: started.run_id, agent_label: started.agent_label, status: "open", findings: [] };
+        subscribeRunEvents(started.run_id);
+      })
+      .catch(function(err){
+        document.getElementById("run-status-text").textContent = "Could not start run: " + err;
+      });
+  });
+
+  const histSelect = document.getElementById("run-history-select");
+  const checklistEl = document.getElementById("session-checklist");
+  const reportGapsEl = document.getElementById("session-report-gaps");
+  let checklistRequest = 0;
+
+  const checklistTools = {
+    acquisition: ["get_acquisition"],
+    quality: ["check_quality"],
+    visual_review: ["render_view"],
+    measurements: ["measure_", "segment_"],
+    findings: ["propose_finding"],
+    report: ["draft_report"],
+  };
+
+  function renderChecklist(checked, reportGaps) {
+    if (!checklistEl) return;
+    checklistEl.innerHTML = "";
+    const keys = Array.from(new Set(Object.keys(checklistTools).concat(Object.keys(checked))));
+    keys.forEach(function(key){
+      const item = document.createElement("span");
+      const done = Boolean(checked[key]);
+      item.className = "check-item" + (done ? " is-done" : "");
+      item.textContent = (done ? "✓ " : "○ ") + key.replaceAll("_", " ");
+      checklistEl.appendChild(item);
+    });
+    if (reportGapsEl) {
+      reportGapsEl.textContent = reportGaps && reportGaps.length
+        ? "Report gaps: " + reportGaps.join(", ") + "."
+        : "Report gaps: none recorded yet.";
+    }
+  }
+
+  function emptyChecklist() {
+    const checked = {};
+    Object.keys(checklistTools).forEach(function(key){
+      checked[key] = false;
+    });
+    return checked;
+  }
+
+  function refreshChecklist(runId) {
+    if (!checklistEl || !runId) return;
+    const requestId = ++checklistRequest;
+    fetch("/ui/sessions/" + encodeURIComponent(runId))
+      .then(function(r){
+        return r.json().then(function(data){
+          if (!r.ok) throw new Error(data.detail || "session unavailable");
+          return data;
+        });
+      })
+      .then(function(data){
+        if (requestId !== checklistRequest) return;
+        renderChecklist(data.checklist.checked || {}, data.checklist.report_not_checked || []);
+      })
+      .catch(function(){
+        if (requestId !== checklistRequest) return;
+        checklistEl.textContent = "Checklist unavailable while the session is restarting.";
+      });
+  }
+
+  function renderSessionComparison(data) {
+    const box = document.getElementById("session-comparison");
+    if (!box) return;
+    box.hidden = false;
+    box.innerHTML = "";
+    const grid = document.createElement("div");
+    grid.className = "comparison-grid";
+    (data.runs || []).forEach(function(entry){
+      const col = document.createElement("div");
+      col.className = "comparison-column";
+      const run = entry.run || {};
+      const heading = document.createElement("h4");
+      const started = run.started_at ? new Date(run.started_at).toLocaleString() : "time unknown";
+      heading.textContent = (run.agent_label || "agent") + " · " + (run.status || "unknown") +
+        " · " + String(run.run_id || "").slice(0, 16) + " · " + started;
+      col.appendChild(heading);
+      const facts = document.createElement("ul");
+      [
+        (entry.tools || []).length + " tool calls",
+        (entry.checklist.checked_items || []).length + " checklist items checked",
+        ((run.cost || {}).seconds === undefined ? "unknown" : (run.cost || {}).seconds) + " seconds",
+        ((entry.findings || []).length) + " finding(s)",
+      ].forEach(function(text){ const li = document.createElement("li"); li.textContent = text; facts.appendChild(li); });
+      col.appendChild(facts);
+      grid.appendChild(col);
+    });
+    box.appendChild(grid);
+    const diff = document.createElement("div");
+    diff.className = "comparison-diff";
+    const diffTitle = document.createElement("strong");
+    diffTitle.textContent = "Differences";
+    diff.appendChild(diffTitle);
+    function addDiff(label, values) {
+      const line = document.createElement("div");
+      line.textContent = label + ": " + (values.length ? values.join(", ") : "none");
+      diff.appendChild(line);
+    }
+    addDiff("Left-only tools", data.tool_difference.left_only || []);
+    addDiff("Right-only tools", data.tool_difference.right_only || []);
+    addDiff("Left-only checklist", data.checklist_difference.left_only || []);
+    addDiff("Right-only checklist", data.checklist_difference.right_only || []);
+    addDiff("Left-only report", (data.report_differences || {}).left_only || []);
+    addDiff("Right-only report", (data.report_differences || {}).right_only || []);
+    (data.finding_differences || []).forEach(function(item){
+      const line = document.createElement("div");
+      const leftText = item.left ? (item.left.text || (item.left.concept || {}).display || "present") : "missing";
+      const rightText = item.right ? (item.right.text || (item.right.concept || {}).display || "present") : "missing";
+      const details = item.left || item.right || {};
+      const detailText = Object.keys(details)
+        .filter(function(key){ return !["finding_id", "id", "text", "concept"].includes(key); })
+        .map(function(key){ return key + "=" + JSON.stringify(details[key]); })
+        .join(", ");
+      line.textContent = "Finding " + item.key + ": left " + leftText + " · right " + rightText +
+        (detailText ? " · " + detailText : "");
+      diff.appendChild(line);
+    });
+    if (data.incomplete) {
+      const warning = document.createElement("div");
+      warning.className = "note";
+      warning.textContent = "One or both compared sessions did not complete; differences may be incomplete.";
+      diff.appendChild(warning);
+    }
+    box.appendChild(diff);
+  }
+
+  function showRun(rid) {
+    if (vpState.sse) vpState.sse.close();
+    vpState.sse = null;
+    document.getElementById("cancel-session").hidden = true;
+    fetch("/ui/runs/" + encodeURIComponent(rid))
+        .then(function(r){ return r.json(); })
+        .then(function(data){
+          activeRun = data.run;
+          recordedCalls = data.calls || [];
+           reviews = data.reviews || reviews;
+           hydrateInitialCalls();
+           renderFindingsPanel();
+           refreshReportDraft(rid);
+           refreshChecklist(rid);
+           document.getElementById("run-status-text").textContent = data.run.status + (data.run.note ? ": " + data.run.note : "");
+           if (data.run.status === "open") subscribeRunEvents(rid);
+         });
+  }
+  if (histSelect) histSelect.addEventListener("change", function(){ showRun(histSelect.value); });
+  window.addEventListener("radion:checkpoint", function(event){ showRun(event.detail.run_id); });
+
+  const compareButton = document.getElementById("btn-compare-runs");
+  if (compareButton) {
+    compareButton.addEventListener("click", function(){
+      const selected = Array.from(document.querySelectorAll(".run-compare-choice:checked"))
+        .map(function(input){ return input.value; });
+      const box = document.getElementById("session-comparison");
+      if (selected.length !== 2) {
+        if (box) { box.hidden = false; box.textContent = "Select exactly two runs to compare."; }
+        return;
+      }
+      const query = selected.map(function(id){ return "run_id=" + encodeURIComponent(id); }).join("&");
+      fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/runs/compare?" + query)
+        .then(function(r){ return r.json().then(function(data){ if (!r.ok) throw new Error(data.detail || "comparison failed"); return data; }); })
+        .then(renderSessionComparison)
+        .catch(function(err){ if (box) { box.hidden = false; box.textContent = "Comparison unavailable: " + err.message; } });
+    });
+  }
+  if (activeRun && activeRun.run_id) {
+    refreshChecklist(activeRun.run_id);
+    if (activeRun.status === "open") subscribeRunEvents(activeRun.run_id);
+  }
+
+  // Findings & Review panel (Accept / Correct / Reject + keyboard navigation)
+  const findingListEl = document.getElementById("finding-list");
+  const countFindingsEl = document.getElementById("count-findings");
+
+  function currentFindings() {
+    if (activeRun && Array.isArray(activeRun.findings) && activeRun.findings.length) {
+      return activeRun.findings;
+    }
+    if (EVIDENCE && Array.isArray(EVIDENCE.findings)) {
+      const obsMap = {};
+      (EVIDENCE.observations || []).forEach(function(o){ if (o && o.id) obsMap[o.id] = o; });
+      return EVIDENCE.findings.filter(function(f){ return f.presence === "present"; }).map(function(f){
+        const pObsId = f.primary_observation_id || (f.observation_ids && f.observation_ids[0]);
+        const pObs = pObsId ? obsMap[pObsId] : null;
+        let ptMm = null;
+        if (pObs && pObs.geometry) {
+          if (pObs.geometry.point) ptMm = [pObs.geometry.point.x, pObs.geometry.point.y, pObs.geometry.point.z];
+          else if (pObs.geometry.bbox && pObs.geometry.bbox.min && pObs.geometry.bbox.max) {
+            ptMm = [
+              (pObs.geometry.bbox.min[0] + pObs.geometry.bbox.max[0]) / 2,
+              (pObs.geometry.bbox.min[1] + pObs.geometry.bbox.max[1]) / 2,
+              (pObs.geometry.bbox.min[2] + pObs.geometry.bbox.max[2]) / 2,
+            ];
+          }
+        }
+        return {
+          finding_id: f.id,
+          concept: f.concept,
+          text: f.summary || (f.concept && f.concept.display),
+          grade: f.grade,
+          evidence_refs: [f.id],
+          view_refs: [],
+          measurement_ids: [],
+          point_mm: ptMm,
+        };
+      });
+    }
+    return [];
+  }
+
+  function reviewFor(fid) {
+    return reviews.find(function(r){ return r.finding_id === fid && (!activeRun || !r.run_id || r.run_id === activeRun.run_id); });
+  }
+
+  function submitReview(finding, action, measurementId, noteText) {
+    const rid = (activeRun && activeRun.run_id) || "compiler";
+    const fid = finding.finding_id || finding.id;
+    const defaultMeasId = (action === "accept" && !measurementId && Array.isArray(finding.measurement_ids) && finding.measurement_ids.length)
+      ? finding.measurement_ids[0]
+      : null;
+    return fetch("/ui/findings/" + encodeURIComponent(fid) + "/review", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Radion-Reviewer": window.radionReviewer(),
+      },
+      body: JSON.stringify({
+        run_id: rid,
+        study_uid: STUDY_UID,
+        action: action,
+        reviewer: window.radionReviewer(),
+        measurement_id: measurementId || defaultMeasId || null,
+        concept: finding.concept || null,
+        point_mm: finding.point_mm || null,
+        note: noteText || null,
+      }),
+    })
+      .then(function(r){ return r.json().then(function(b){ if (!r.ok) throw new Error(b.detail || "review error"); return b; }); })
+      .then(function(res){
+        reviews = reviews.filter(function(x){ return !(x.finding_id === fid && x.run_id === rid); });
+        reviews.unshift(res.review);
+        renderFindingsPanel();
+        refreshReportDraft();
+      })
+      .catch(function(err){
+        paletteReadout.textContent = "Review error: " + err.message;
+      });
+  }
+
+  function renderFindingsPanel() {
+    const list = currentFindings();
+    countFindingsEl.textContent = String(list.length);
+    findingListEl.innerHTML = "";
+    if (!list.length) {
+      findingListEl.innerHTML = '<div class="note" style="padding:8px 2px">No present findings proposed yet. Run the agent or inspect the slice directly with the hand instruments.</div>';
+      return;
+    }
+
+    list.forEach(function(f, idx){
+      const fid = f.finding_id || f.id;
+      const rev = reviewFor(fid);
+      const act = rev ? rev.action : "";
+      const row = document.createElement("div");
+      row.className = "finding-row" + (idx === vpState.focusedFindingIdx ? " is-focused" : "");
+      row.setAttribute("data-idx", String(idx));
+
+      const display = (f.concept && f.concept.display) || "Finding";
+      const sliceBadge = (typeof f.slice_index === "number") ? ('<span class="badge">slice ' + f.slice_index + '</span> ') : "";
+      const revBadge = rev ? ('<span class="badge badge--accent">' + rev.action + ' · ' + rev.reviewer + '</span>') : '<span class="badge">unreviewed</span>';
+
+      const measOpts = vpState.manualMeasurements.map(function(m){
+        return '<option value="' + m.measurement_id + '">' + m.summary + ' (' + m.measurement_id + ')</option>';
+      }).join("");
+
+      row.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">' +
+          '<strong>' + display + '</strong>' +
+          '<div>' + sliceBadge + revBadge + '</div>' +
+        '</div>' +
+        '<p class="note" style="margin:6px 0 0;color:var(--ink-2)">' + (f.text || "") + '</p>' +
+        '<div class="finding-actions">' +
+          '<button type="button" class="btn btn--sm btn--accept" data-act="accept" aria-pressed="' + (act === "accept") + '">Accept (a)</button>' +
+          '<button type="button" class="btn btn--sm btn--correct" data-act="toggle-correct" aria-pressed="' + (act === "correct") + '">Correct (c)</button>' +
+          '<button type="button" class="btn btn--sm btn--reject" data-act="reject" aria-pressed="' + (act === "reject") + '">Reject (r)</button>' +
+          (f.view_refs && f.view_refs.length ? '<button type="button" class="btn btn--sm btn--quiet" data-act="locate">Jump to view</button>' : '') +
+        '</div>' +
+        '<div class="correct-drawer" hidden>' +
+          '<select class="corr-meas-select" aria-label="Replacement manual measurement">' +
+            (measOpts || '<option value="">Measure on the left canvas first (D / B / O / S)…</option>') +
+          '</select>' +
+          '<div style="display:flex;gap:6px">' +
+            '<input type="text" class="corr-note" placeholder="Optional reviewer note…" style="flex:1">' +
+            '<button type="button" class="btn btn--sm" data-act="save-correct">Apply correction</button>' +
+          '</div>' +
+        '</div>';
+
+      row.addEventListener("click", function(ev){
+        vpState.focusedFindingIdx = idx;
+        const targetBtn = ev.target.closest("button[data-act]");
+        if (!targetBtn) return;
+        const buttonAction = targetBtn.getAttribute("data-act");
+        if (buttonAction === "accept") submitReview(f, "accept", null, null);
+        else if (buttonAction === "reject") submitReview(f, "reject", null, null);
+        else if (buttonAction === "toggle-correct") {
+          const dr = row.querySelector(".correct-drawer");
+          dr.hidden = !dr.hidden;
+        } else if (buttonAction === "save-correct") {
+          const mid = row.querySelector(".corr-meas-select").value;
+          const note = row.querySelector(".corr-note").value.trim();
+          submitReview(f, "correct", mid, note);
+        } else if (buttonAction === "locate") {
+          const vref = f.view_refs[0];
+          const matchCall = recordedCalls.find(function(c){ return c.result && c.result.view_id === vref; });
+          if (matchCall) focusStepOnViewport(matchCall);
+          else if (typeof f.slice_index === "number") {
+            vpState.sliceIndex = f.slice_index;
+            renderFullSlice();
+          }
+        }
+      });
+
+      findingListEl.appendChild(row);
+    });
+  }
+
+  // Linked Report rendering
+  const reportSectionsBox = document.getElementById("report-sections-box");
+  const reportImpEdit = document.getElementById("report-impression-edit");
+
+  function renderReportPanel(draft, opts) {
+    if (!draft) return;
+    reportDraft = draft;
+    document.getElementById("report-disclaimer").textContent = draft.review_note;
+    reportSectionsBox.innerHTML = "";
+    (draft.sections || []).forEach(function(sec){
+      const wrap = document.createElement("div");
+      wrap.className = "report-sec";
+      const h = document.createElement("h3");
+      h.textContent = sec.title;
+      wrap.appendChild(h);
+
+      (sec.items || []).forEach(function(item){
+        const ln = item.link || {};
+        const p = document.createElement("div");
+        const hasEvidence = Boolean(ln.view_id || typeof ln.slice_index === "number");
+        p.className = "report-line" + (hasEvidence ? " report-line--linked" : "");
+        p.textContent = item.text;
+        if (typeof ln.slice_index === "number") {
+          const cite = document.createElement("span");
+          cite.className = "cite-pill";
+          cite.textContent = "slice " + ln.slice_index + (ln.review_status ? (" · " + ln.review_status) : "");
+          p.appendChild(cite);
+        }
+        if (hasEvidence) {
+          p.addEventListener("click", function(){
+            const matchCall = recordedCalls.find(function(c){ return c.result && c.result.view_id === ln.view_id; });
+            if (matchCall) focusStepOnViewport(matchCall);
+            else if (typeof ln.slice_index === "number") {
+              vpState.sliceIndex = ln.slice_index;
+              renderFullSlice();
+            }
+          });
+        }
+        wrap.appendChild(p);
+      });
+      reportSectionsBox.appendChild(wrap);
+    });
+
+    const saved = draft.saved;
+    const savedMatches = Boolean(
+      !(opts && opts.regenerate) &&
+      saved &&
+      Array.isArray(saved.impression) &&
+      saved.impression.length > 0 &&
+      (!saved.language || saved.language === draft.language) &&
+      (!draft.run_id || !saved.run_id || saved.run_id === draft.run_id)
+    );
+    if (savedMatches) {
+      reportImpEdit.value = saved.impression.join("\n");
+    } else {
+      reportImpEdit.value = (draft.impression || []).map(function(i){ return i.text; }).join("\n");
+    }
+  }
+
+  function refreshReportDraft(explicitRunId, opts) {
+    const exam = document.getElementById("report-exam-type").value;
+    const lang = document.getElementById("report-lang").value;
+    const rid = explicitRunId || (activeRun && activeRun.run_id) || "";
+    const qs = "?exam_type=" + encodeURIComponent(exam) + "&language=" + encodeURIComponent(lang) + (rid ? ("&run_id=" + encodeURIComponent(rid)) : "");
+    fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/report" + qs)
+      .then(function(r){ return r.json(); })
+      .then(function(d){ renderReportPanel(d, opts); })
+      .catch(function(){});
+  }
+
+  document.getElementById("report-exam-type").addEventListener("change", function(){ refreshReportDraft(); });
+  document.getElementById("report-lang").addEventListener("change", function(){ refreshReportDraft(); });
+  document.getElementById("btn-refresh-report").addEventListener("click", function(){ refreshReportDraft(null, { regenerate: true }); });
+
+  document.getElementById("btn-save-report").addEventListener("click", function(){
+    const statusEl = document.getElementById("report-save-status");
+    statusEl.textContent = "Saving report and audit attribution…";
+    const lines = reportImpEdit.value.split("\n").map(function(s){ return s.trim(); }).filter(Boolean);
+    fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/report", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Radion-Reviewer": window.radionReviewer(),
+      },
+      body: JSON.stringify({
+        exam_type: document.getElementById("report-exam-type").value,
+        language: document.getElementById("report-lang").value,
+        run_id: activeRun ? activeRun.run_id : null,
+        impression: lines,
+        reviewer: window.radionReviewer(),
+      }),
+    })
+      .then(function(r){ return r.json(); })
+      .then(function(res){
+        if (reportDraft) reportDraft.saved = res.report;
+        statusEl.textContent = "Saved preliminary report (" + res.report.language.toUpperCase() + ") attributed to " + res.report.reviewer + ".";
+      })
+      .catch(function(err){ statusEl.textContent = "Save failed: " + err; });
+  });
+
+  // De-identified attestation & Pipeline analysis trigger
+  const deidBtn = document.getElementById("btn-mark-deid");
+  if (deidBtn) {
+    deidBtn.addEventListener("click", function(){
+      fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/attest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deidentified: true, actor: window.radionReviewer() }),
+      }).then(function(r){ if (r.ok) window.location.reload(); });
+    });
+  }
+
+  const trigBtn = document.getElementById("btn-trigger-analyse");
+  if (trigBtn) {
+    trigBtn.addEventListener("click", function(){
+      trigBtn.disabled = true;
+      trigBtn.textContent = "Analysing…";
+      fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/analyse?sync=true", { method: "POST" })
+        .then(function(){ window.location.reload(); })
+        .catch(function(){ trigBtn.disabled = false; trigBtn.textContent = "Run pipeline analysis"; });
+    });
+  }
+
+  // Keyboard shortcuts (instrument hotkeys + j/k/a/c/r finding review)
+  document.addEventListener("keydown", function(e){
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "?") { e.preventDefault(); if (keysDialog.open) keysDialog.close(); else keysDialog.showModal(); return; }
+    if (keysDialog.open) return;
+    // Keys that the page itself uses (arrows, space, paging) steer the image only
+    // while the pointer is over the viewer, so reading the rest of the page still works.
+    const overViewer = document.querySelector(".viewer-pane").matches(":hover");
+    const stepSlice = function(delta) {
+      vpState.sliceIndex = Math.max(0, Math.min(vpState.totalSlices - 1, (vpState.sliceIndex || 0) + delta));
+      scheduleRenderSlice();
+    };
+    if (overViewer && e.key === " ") { e.preventDefault(); toggleCine(); return; }
+    if (overViewer && (e.key === "ArrowUp" || e.key === "ArrowLeft")) { e.preventDefault(); stepSlice(-1); return; }
+    if (overViewer && (e.key === "ArrowDown" || e.key === "ArrowRight")) { e.preventDefault(); stepSlice(1); return; }
+    if (overViewer && e.key === "PageUp") { e.preventDefault(); stepSlice(-10); return; }
+    if (overViewer && e.key === "PageDown") { e.preventDefault(); stepSlice(10); return; }
+    if (overViewer && e.key === "Home") { e.preventDefault(); stepSlice(-1e6); return; }
+    if (overViewer && e.key === "End") { e.preventDefault(); stepSlice(1e6); return; }
+    if (e.key === "," || e.key === ".") { setPhase(vpState.phase + (e.key === "." ? 1 : -1)); return; }
+    if (PRESET_KEYS[e.key]) { setWindow(PRESET_KEYS[e.key]); return; }
+    const k = e.key.toLowerCase();
+    if (k === "i") { setInvert(!vpState.invert); return; }
+    if (k === "h") { setHideMarks(!vpState.hideMarks); return; }
+    if (k === "v") { setActiveTool("probe"); return; }
+    if (e.key === "Escape") setActiveTool("scroll");
+    else if (k === "d") setActiveTool("distance");
+    else if (k === "b") setActiveTool("bidimensional");
+    else if (k === "g") setActiveTool("angle");
+    else if (k === "o") setActiveTool("roi");
+    else if (k === "s" && document.querySelector('.tool-btn[data-tool="segment"]')) setActiveTool("segment");
+    else if (k === "j" || k === "k" || k === "a" || k === "r" || k === "c") {
+      const list = currentFindings();
+      if (!list.length) return;
+      if (k === "j") { vpState.focusedFindingIdx = Math.min(list.length - 1, vpState.focusedFindingIdx + 1); renderFindingsPanel(); }
+      else if (k === "k") { vpState.focusedFindingIdx = Math.max(0, vpState.focusedFindingIdx - 1); renderFindingsPanel(); }
+      else if (k === "a") submitReview(list[vpState.focusedFindingIdx], "accept", null, null);
+      else if (k === "r") submitReview(list[vpState.focusedFindingIdx], "reject", null, null);
+      else if (k === "c") {
+        switchPanel("panel-findings");
+        const row = findingListEl.querySelector('[data-idx="' + vpState.focusedFindingIdx + '"] .correct-drawer');
+        if (row) row.hidden = !row.hidden;
+      }
+    }
+  });
+
+  // The analysis of a study dropped on the worklist finishes after this page was
+  // rendered. Watch for that instead of asking the radiologist to reload: the
+  // server sends the bundle it is showing, and a new one means render again.
+  const shownBundleId = EVIDENCE?.bundle_id ?? null;
+  function watchAnalysis(){
+    fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/state")
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(body){
+        if (!body) return;
+        if (body.bundle_id !== shownBundleId) { window.location.reload(); }
+      })
+      .catch(function(){});
+  }
+  watchAnalysis();
+  setInterval(watchAnalysis, 3000);
+
+  // Poll every 3.5s when idle to automatically catch external MCP agent runs!
+  setInterval(function(){
+    if (vpState.sse) return;
+    fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/runs?limit=3")
+      .then(function(r){ return r.json(); })
+      .then(function(body){
+        const latest = (body.runs || [])[0];
+        if (latest && latest.status === "open" && (!activeRun || activeRun.run_id !== latest.run_id)) {
+          activeRun = latest;
+          recordedCalls = [];
+          stepListEl.innerHTML = "";
+          subscribeRunEvents(latest.run_id);
+        }
+      })
+      .catch(function(){});
+  }, 3500);
+
+  // Boot
+  initViewport();
+  hydrateInitialCalls();
+  renderFindingsPanel();
+  renderReportPanel(reportDraft);
+  if (activeRun && activeRun.status === "open") {
+    subscribeRunEvents(activeRun.run_id);
+  }
+})();
+</script>
+
+{% endblock %}

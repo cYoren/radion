@@ -1,0 +1,40 @@
+exam_type: chest_radiograph
+language: pt
+title: Radiografia de tórax
+sections:
+  - id: technique
+    title: Técnica
+    required_checks:
+      - projection
+      - rotation
+      - inspiration
+      - coverage
+    not_checked: A adequação técnica não foi avaliada neste rascunho.
+  - id: lungs
+    title: Pulmões
+    required_checks:
+      - consolidation
+      - nodule
+      - pneumothorax
+    not_checked: Os pulmões não foram revisados de forma sistemática neste rascunho.
+  - id: pleura
+    title: Pleura
+    required_checks:
+      - effusion
+      - pleural_thickening
+    not_checked: A pleura não foi revisada de forma sistemática neste rascunho.
+  - id: heart_and_mediastinum
+    title: Coração e mediastino
+    required_checks:
+      - cardiothoracic_ratio
+      - mediastinal_width
+    not_checked: O coração e o mediastino não foram revisados de forma sistemática neste rascunho.
+  - id: bones_and_soft_tissue
+    title: Ossos e partes moles
+    required_checks:
+      - rib_fracture
+      - soft_tissue
+    not_checked: Ossos e partes moles não foram revisados de forma sistemática neste rascunho.
+  - id: impression
+    title: Impressão
+    required_checks: []

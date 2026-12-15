@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}radion: Connect an agent{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Connect an agent harness</h1>
+  <p class="sub">Plug Claude Code, Codex, Hermes Agent, Claude Desktop, OpenClaw, or any MCP client into radion's deterministic radiology instruments. Every external MCP tool call on a study streams live into the <a href="/worklist">Reading Room</a>.</p>
+</div>
+
+<div class="split">
+  <section>
+    <h2>Built-in runner &amp; privacy</h2>
+    <dl class="facts">
+      <div><dt>Multimodal runner</dt><dd>{% if llm_ready %}<span class="state state--ok">configured ({{ settings.llm_model }})</span>{% else %}<span class="state state--muted">unconfigured — falls back to deterministic scripted policy</span>{% endif %}</dd></div>
+      <div><dt>LLM endpoint</dt><dd class="mono">{{ settings.llm_base_url }}</dd></div>
+      <div><dt>Call / image budget</dt><dd class="num">{{ settings.runner_max_calls }} calls · {{ settings.runner_max_images }} views · {{ settings.runner_max_seconds|int }} s</dd></div>
+      <div><dt>Restricted studies over MCP</dt><dd>{% if settings.mcp_allow_restricted %}<span class="badge badge--restricted">allowed (RADION_MCP_ALLOW_RESTRICTED=true)</span>{% else %}<span class="badge badge--public">blocked (public studies only — ADR 0014)</span>{% endif %}</dd></div>
+      <div><dt>Write tools</dt><dd class="mono">{{ "enabled" if settings.mcp_allow_writes else "read-only" }} (RADION_MCP_ALLOW_WRITES)</dd></div>
+      <div><dt>Image delivery</dt><dd class="mono">{{ settings.mcp_image_mode }} (cap {{ (settings.mcp_image_max_bytes / 1024)|int }} KB)</dd></div>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Toolsets</h2>
+    <div class="table-wrap">
+    <table class="stack">
+      <thead><tr><th>Toolset</th><th>Tools</th><th>Default</th></tr></thead>
+      <tbody>
+      {% for ts in toolsets %}
+        <tr>
+          <td data-label="Toolset" class="mono"><strong>{{ ts.name }}</strong></td>
+          <td data-label="Tools" class="num">{{ ts.tools|length }}</td>
+          <td data-label="Default">
+            {% if ts.enabled %}<span class="state state--ok">enabled</span>{% else %}<span class="state state--muted">on demand</span>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+</div>
+
+<section class="section">
+  <div class="section-head"><h2>MCP connection snippets</h2></div>
+
+  <h3>Claude Code (streamable HTTP or stdio)</h3>
+  <pre>claude mcp add --transport http radion {{ mcp_http_url }} --header "X-API-Key: $RADION_API_KEY"
+# or local stdio:
+claude mcp add radion -- radion mcp --transport stdio</pre>
+
+  <h3>Codex (<code>~/.codex/config.toml</code>)</h3>
+  <pre>[mcp_servers.radion]
+command = "radion"
+args = ["mcp", "--transport", "stdio"]
+env = { RADION_API_KEY = "&lt;key&gt;", RADION_MCP_TOOLSETS = "core,benchmark" }</pre>
+
+  <h3>Hermes Agent (<code>~/.hermes/config.yaml</code>)</h3>
+  <pre>mcp_servers:
+  radion:
+    command: radion
+    args: [mcp, --transport, stdio]
+    enabled: true
+    env:
+      RADION_DATABASE_URL: {{ settings.database_url }}
+      RADION_ARTIFACTS_DIR: {{ settings.artifacts_dir }}
+      RADION_WORK_DIR: {{ settings.work_dir }}
+      RADION_BENCH_PACKS_DIR: {{ settings.bench_packs_dir }}
+      RADION_MCP_TOOLSETS: core,benchmark</pre>
+
+  <h3>OpenClaw</h3>
+  <pre>openclaw mcp add radion --url {{ mcp_http_url }} --transport streamable-http</pre>
+</section>
+
+{% endblock %}

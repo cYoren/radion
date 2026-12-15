@@ -1,0 +1,788 @@
+"""Reading Room (B7), built-in runner, NIfTI/zip upload, site packs, and new T1 tools."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import struct
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from radion.config import Settings, reset_settings_cache
+from radion.dicom.ingest import DirectorySource
+from radion.harness import load_target
+from radion.mcp.session import HarnessSession
+from radion.mcp.tools import HarnessTools, ToolRefusal
+from radion.storage.artifacts import ArtifactStore
+
+pytestmark = pytest.mark.slow
+
+
+def _make_nifti1_bytes(
+    arr_xyz: np.ndarray,
+    *,
+    spacing_mm: tuple[float, float, float] = (1.0, 1.0, 2.0),
+    sform_code: int = 1,
+    spatial_unit_code: int = 2,  # 2 = mm, 0 = unknown
+    gzipped: bool = True,
+) -> bytes:
+    nx, ny, nz = arr_xyz.shape
+    header = bytearray(352)
+    struct.pack_into("<i", header, 0, 348)  # sizeof_hdr
+    struct.pack_into("<8h", header, 40, 3, nx, ny, nz, 1, 1, 1, 1)  # dim
+    struct.pack_into("<2h", header, 70, 16, 32)  # datatype=float32, bitpix=32
+    struct.pack_into(
+        "<8f", header, 76, 1.0, spacing_mm[0], spacing_mm[1], spacing_mm[2], 0.0, 0.0, 0.0, 0.0
+    )
+    struct.pack_into("<f", header, 108, 352.0)  # vox_offset
+    struct.pack_into("<2f", header, 112, 1.0, 0.0)  # scl_slope, scl_inter
+    struct.pack_into("<B", header, 123, spatial_unit_code)  # xyzt_units
+    struct.pack_into("<2h", header, 252, 0, sform_code)  # qform_code, sform_code
+    if sform_code > 0:
+        struct.pack_into("<4f", header, 280, spacing_mm[0], 0.0, 0.0, -50.0)
+        struct.pack_into("<4f", header, 296, 0.0, spacing_mm[1], 0.0, -50.0)
+        struct.pack_into("<4f", header, 312, 0.0, 0.0, spacing_mm[2], -20.0)
+    header[344:348] = b"n+1\x00"
+    payload = bytes(header) + np.asarray(arr_xyz, dtype="<f4").tobytes(order="F")
+    return gzip.compress(payload) if gzipped else payload
+
+
+# -- T1 tools & MCP inline-image ledger regression --------------------------
+
+
+def test_t1_cobb_four_point_bidimensional_find_extreme_and_map_point(
+    analysis_run, phantom_dir, tmp_path
+):
+    target = load_target(DirectorySource(phantom_dir))
+    evidence = analysis_run.bundle.model_dump(mode="json")
+    settings = Settings(
+        artifacts_dir=tmp_path / "artifacts",
+        work_dir=tmp_path / "work",
+        ingest_dir=tmp_path,
+        mcp_allow_writes=True,
+    )
+    session = HarnessSession(
+        settings,
+        data_class=lambda _uid: "public",
+        artifacts=ArtifactStore(analysis_run.artifacts_dir),
+        target_loader=lambda _uid: target,
+        evidence_loader=lambda _uid: evidence,
+    )
+    tools = HarnessTools(session)
+    uid = target.study.study_uid
+
+    # 1. 4-point bidimensional caliper: orthogonal lines succeed; non-orthogonal refuses
+    bi = tools.measure_bidimensional(
+        uid,
+        points=((20.0, 30.0, 10.0), (40.0, 30.0, 10.0), (30.0, 22.0, 10.0), (30.0, 38.0, 10.0)),
+        frame="voxel",
+    )
+    assert bi.measurement_id.startswith("meas_")
+    assert bi.measurement.long_mm > 0 and bi.measurement.short_mm > 0
+
+    with pytest.raises(Exception, match="within 10°"):
+        tools.measure_bidimensional(
+            uid,
+            points=((20.0, 30.0, 10.0), (40.0, 30.0, 10.0), (20.0, 30.0, 10.0), (40.0, 32.0, 10.0)),
+            frame="voxel",
+        )
+
+    # 2. Cobb angle: 30 deg endplate tilt
+    cobb_res = tools.measure_cobb(
+        uid,
+        line1=((10.0, 10.0, 5.0), (30.0, 10.0, 5.0)),
+        line2=((10.0, 20.0, 5.0), (30.0, 20.0, 5.0)),
+        frame="voxel",
+    )
+    assert abs(cobb_res.measurement.degrees - 0.0) < 1e-4
+
+    # 3. find_extreme on an observation mask
+    obs = next(o for o in evidence["observations"] if (o.get("geometry") or {}).get("mask"))
+    largest = tools.find_extreme(uid, observation_id=obs["id"], what="largest_section")
+    assert largest["unit"] == "mm2" and largest["value"] > 0
+    brightest = tools.find_extreme(uid, observation_id=obs["id"], what="max_value")
+    assert "point_mm" in brightest
+
+    # 4. map_point within same frame of reference
+    mapped = tools.map_point(
+        uid,
+        point=(10.0, 12.0, 5.0),
+        to_series=target.series.series_uid,
+        frame="voxel",
+    )
+    assert mapped["in_bounds"] is True
+    with pytest.raises(ToolRefusal):
+        tools.map_point(uid, point=None, to_series=target.series.series_uid)
+
+
+def test_mcp_inline_render_view_inside_open_benchmark_run_records_descriptor(tmp_path):
+    """Regression: render_view returns [dict, Image] in inline mode, which crashed _jsonable."""
+    import anyio
+
+    from radion.bench.build_phantom import build_phantom_pack
+    from radion.bench.service import open_service
+    from radion.mcp.server import build_server
+
+    settings = Settings(
+        artifacts_dir=tmp_path / "artifacts",
+        work_dir=tmp_path / "work",
+        ingest_dir=tmp_path,
+        bench_packs_dir=tmp_path / "packs",
+        bench_private_dir=tmp_path / "private",
+        mcp_toolsets="core,benchmark",
+        mcp_image_mode="inline",
+        api_key="test-key",
+    )
+    build_phantom_pack(Path(settings.bench_packs_dir) / "phantom-chest-ct", settings=settings)
+    service = open_service(settings)
+    server = build_server(service=service)
+
+    task = service.pack("phantom-chest-ct").tasks[0]
+    started = anyio.run(
+        lambda: server.call_tool(
+            "start_task",
+            {"task_id": task.id, "agent_label": "inline-vision-agent", "mode": "no_hints"},
+        )
+    )
+    run_id = json.loads(started.content[0].text)["run_id"]
+
+    rendered = anyio.run(
+        lambda: server.call_tool(
+            "render_view",
+            {"study_uid": task.study, "slice_index": 20, "window": "lung"},
+        )
+    )
+    assert not rendered.is_error
+    calls = service.ledger.calls(run_id)
+    render_calls = [c for c in calls if c.tool == "render_view"]
+    assert len(render_calls) == 1
+    assert render_calls[0].result is not None
+    assert render_calls[0].result["view_id"].startswith("view_")
+    service.abandon("default")
+
+
+def test_external_mcp_session_streams_into_study_ledger_without_polluting_scorecard(
+    analysis_run, phantom_dir, tmp_path
+):
+    import anyio
+
+    from radion.bench.ledger import JsonlLedger
+    from radion.mcp.server import build_server
+
+    target = load_target(DirectorySource(phantom_dir))
+    evidence = analysis_run.bundle.model_dump(mode="json")
+    settings = Settings(
+        artifacts_dir=tmp_path / "artifacts",
+        work_dir=tmp_path / "work",
+        ingest_dir=tmp_path,
+        mcp_allow_writes=True,
+    )
+    study_ledger = JsonlLedger(tmp_path / "study-ledger")
+    session = HarnessSession(
+        settings,
+        data_class=lambda _uid: "public",
+        artifacts=ArtifactStore(analysis_run.artifacts_dir),
+        target_loader=lambda _uid: target,
+        evidence_loader=lambda _uid: evidence,
+    )
+    server = build_server(session, study_ledger=study_ledger)
+    uid = target.study.study_uid
+
+    view_res = anyio.run(
+        lambda: server.call_tool("render_view", {"study_uid": uid, "slice_index": 25, "window": "lung"})
+    )
+    view_id = json.loads(view_res.content[0].text)["view_id"]
+
+    anyio.run(
+        lambda: server.call_tool(
+            "propose_finding",
+            {
+                "study_uid": uid,
+                "concept": {"system": "SCT", "code": "786838002", "display": "Nodule of lung"},
+                "view_refs": [view_id],
+                "text": "Candidate opacity inspected on slice 25.",
+            },
+        )
+    )
+    runs = study_ledger.runs_for_study(uid)
+    assert len(runs) == 1
+    assert runs[0].task_id == ""
+    assert len(runs[0].findings) == 1
+    assert len(study_ledger.calls(runs[0].run_id)) == 2
+
+
+# -- End-to-end Reading Room HTTP + Runner + Review + Site Pack + NIfTI ------
+
+
+@pytest.fixture
+def rr_client(monkeypatch, db_url, phantom_dir, tmp_path):
+    monkeypatch.setenv("RADION_DATABASE_URL", db_url)
+    monkeypatch.setenv("RADION_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("RADION_WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setenv("RADION_INGEST_DIR", str(phantom_dir.parent))
+    monkeypatch.setenv("RADION_BENCH_PACKS_DIR", str(tmp_path / "packs"))
+    monkeypatch.setenv("RADION_BENCH_PRIVATE_DIR", str(tmp_path / "bench-private"))
+    monkeypatch.setenv("RADION_API_KEY", "rr-secret")
+    monkeypatch.delenv("RADION_CONSOLE_PASSWORD", raising=False)
+    monkeypatch.setenv("RADION_LLM_MODEL", "")
+    reset_settings_cache()
+    from radion.api.app import create_app
+
+    with TestClient(create_app()) as c:
+        c.headers.update({"X-API-Key": "rr-secret"})
+        yield c
+    reset_settings_cache()
+
+
+@pytest.mark.flaky
+def test_reading_room_end_to_end_upload_run_sse_correct_and_report(rr_client, phantom_dir):
+    # 1. Zip the phantom DICOM directory and upload via POST /api/v1/studies/upload
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        for dcm_path in sorted(phantom_dir.glob("*.dcm")):
+            zf.write(dcm_path, arcname=dcm_path.name)
+    upload_res = rr_client.post(
+        "/api/v1/studies/upload",
+        files=[("files", ("phantom.zip", zip_buf.getvalue(), "application/zip"))],
+        data={"analyse": "false"},
+    )
+    assert upload_res.status_code == 200, upload_res.text
+    uploaded = upload_res.json()
+    study_uid = uploaded["study_uid"]
+    assert uploaded["data_class"] == "restricted"
+
+    # Run synchronous pipeline analysis so findings + masks exist
+    an_res = rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert an_res.status_code == 200, an_res.text
+
+    # 2. Start a built-in runner run (with no LLM configured -> records fallback to scripted)
+    run_res = rr_client.post(
+        f"/api/v1/studies/{study_uid}/runs",
+        json={"agent": "runner", "request": "Full systematic read"},
+        params={"sync": True},
+    )
+    assert run_res.status_code == 200, run_res.text
+    run_data = run_res.json()
+    run_id = run_data["run_id"]
+    assert run_data["status"] == "answered"
+    assert run_data["fallback"]  # honestly records fallback when no LLM is configured
+    assert len(run_data["findings"]) >= 1
+
+    second_run = rr_client.post(
+        f"/api/v1/studies/{study_uid}/runs",
+        json={"agent": "scripted", "request": "Check lung parenchyma and pleura"},
+        params={"sync": True},
+    )
+    assert second_run.status_code == 200, second_run.text
+    second_run_id = second_run.json()["run_id"]
+    compare = rr_client.get(
+        f"/api/v1/studies/{study_uid}/runs/compare",
+        params=[("run_id", run_id), ("run_id", second_run_id)],
+    )
+    assert compare.status_code == 200, compare.text
+    assert compare.json()["run_ids"] == [run_id, second_run_id]
+    assert "tool_difference" in compare.json()
+    assert rr_client.get(
+        f"/api/v1/studies/{study_uid}/runs/compare",
+        params=[("run_id", "missing"), ("run_id", second_run_id)],
+    ).status_code == 404
+    assert rr_client.get(
+        f"/api/v1/studies/{study_uid}/runs/compare", params={"run_id": run_id}
+    ).status_code == 422
+    assert rr_client.get(
+        f"/api/v1/studies/{study_uid}/runs/compare",
+        params=[("run_id", run_id), ("run_id", second_run_id), ("run_id", "third")],
+    ).status_code == 422
+
+    # 3. SSE endpoint emits recorded steps + findings + done
+    sse_res = rr_client.get(f"/api/v1/runs/{run_id}/events")
+    assert sse_res.status_code == 200
+    assert "event: step" in sse_res.text
+    assert "event: done" in sse_res.text
+
+    # 4. Radiologist uses the hand instrument palette on the same study
+    dist_res = rr_client.post(
+        f"/api/v1/studies/{study_uid}/tools/measure_distance",
+        json={"p1": [20, 20, 15], "p2": [34, 20, 15], "frame": "voxel"},
+    )
+    assert dist_res.status_code == 200, dist_res.text
+    manual_meas_id = dist_res.json()["measurement_id"]
+    assert manual_meas_id.startswith("meas_")
+
+    # 5. Radiologist corrects the first finding with their manual measurement -> builds site pack
+    first_finding = run_data["findings"][0]
+    rev_res = rr_client.post(
+        f"/api/v1/findings/{first_finding['finding_id']}/review",
+        json={
+            "run_id": run_id,
+            "study_uid": study_uid,
+            "action": "correct",
+            "measurement_id": manual_meas_id,
+            "reviewer": "dr.silva",
+            "concept": first_finding["concept"],
+            "note": "Outer-to-outer border remeasured on lung window",
+        },
+    )
+    assert rev_res.status_code == 200, rev_res.text
+    rev_body = rev_res.json()
+    assert rev_body["review"]["reviewer"] == "dr.silva"
+    assert rev_body["site_pack"]["pack_id"] == "site-reviewed"
+    assert rev_body["site_pack"]["tasks"] >= 1
+
+    # 6. Structured linked report in English and Portuguese (never "normal")
+    rep_en = rr_client.get(f"/api/v1/studies/{study_uid}/report?language=en&run_id={run_id}").json()
+    assert "dr.silva" in json.dumps(rep_en)
+    assert "normal" not in json.dumps(rep_en).lower()
+
+    rep_pt = rr_client.get(f"/api/v1/studies/{study_uid}/report?language=pt&run_id={run_id}").json()
+    assert rep_pt["language"] == "pt"
+    assert "normal" not in json.dumps(rep_pt).lower()
+
+    save_rep = rr_client.post(
+        f"/api/v1/studies/{study_uid}/report",
+        json={"language": "pt", "run_id": run_id, "reviewer": "dr.silva"},
+    )
+    assert save_rep.status_code == 200
+
+    # 7. All Reading Room HTML screens render cleanly with dark reading-room chrome
+    for page_path in (
+        "/worklist",
+        f"/studies/{study_uid}",
+        f"/runs/{run_id}/replay",
+        "/scorecard",
+        "/connect",
+    ):
+        html_res = rr_client.get(page_path)
+        assert html_res.status_code == 200, page_path
+        assert 'data-theme="dark"' in html_res.text
+        if page_path == f"/studies/{study_uid}":
+            assert "Compare selected" in html_res.text
+            assert 'id="session-checklist"' in html_res.text
+
+
+def test_nifti_import_validates_units_and_affine_and_refuses_dicom_export(rr_client):
+    vol = np.linspace(-800.0, 200.0, 16 * 16 * 12, dtype=np.float32).reshape((16, 16, 12))
+
+    # Missing spatial units -> refused with explicit reason
+    bad_units = _make_nifti1_bytes(vol, spatial_unit_code=0)
+    r_bad_u = rr_client.post(
+        "/api/v1/studies/import-nifti",
+        files={"file": ("bad_units.nii.gz", bad_units, "application/gzip")},
+        data={"modality": "CT"},
+    )
+    assert r_bad_u.status_code == 400
+    assert "spatial units" in r_bad_u.json()["detail"]
+
+    # Missing sform and qform -> refused
+    bad_aff = _make_nifti1_bytes(vol, sform_code=0)
+    r_bad_a = rr_client.post(
+        "/api/v1/studies/import-nifti",
+        files={"file": ("bad_aff.nii.gz", bad_aff, "application/gzip")},
+        data={"modality": "CT"},
+    )
+    assert r_bad_a.status_code == 400
+    assert "sform_code" in r_bad_a.json()["detail"]
+
+    # Valid NIfTI -> imports, renders, measures, and refuses export_annotations
+    good = _make_nifti1_bytes(vol, spacing_mm=(1.5, 1.5, 2.5), sform_code=1, spatial_unit_code=2)
+    r_ok = rr_client.post(
+        "/api/v1/studies/import-nifti",
+        files={"file": ("brain.nii.gz", good, "application/gzip")},
+        data={"modality": "MR", "description": "Research MR NIfTI"},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    nifti_uid = r_ok.json()["study_uid"]
+    assert r_ok.json()["from_dicom"] is False
+
+    rendered = rr_client.post(
+        f"/api/v1/studies/{nifti_uid}/tools/render_view",
+        json={"slice_index": 6, "window": "auto"},
+    )
+    assert rendered.status_code == 200
+    assert rendered.json()["view_url"].startswith("/agent/views/")
+
+    measured = rr_client.post(
+        f"/api/v1/studies/{nifti_uid}/tools/measure_distance",
+        json={"p1": [2, 2, 6], "p2": [12, 2, 6], "frame": "voxel"},
+    )
+    assert measured.status_code == 200
+    assert abs(measured.json()["mm"] - 15.0) < 0.05
+
+    export_refused = rr_client.post(
+        f"/api/v1/studies/{nifti_uid}/tools/export_annotations",
+        json={},
+    )
+    assert export_refused.status_code == 422
+    assert "did not come from DICOM" in json.dumps(export_refused.json())
+
+
+def test_enhanced_multiframe_dicom_loads_identically_to_classic_series(phantom_dir, tmp_path):
+    """P2 / B6: single-file Enhanced CT with PerFrameFunctionalGroupsSequence."""
+    from pydicom import dcmread
+    from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    from radion.dicom.ingest import load_study
+
+    classic_bundle = load_study(DirectorySource(phantom_dir))
+    classic_vol = next(iter(classic_bundle.volumes.values()))
+
+    # Build a single-instance Enhanced CT carrying all slices in one PixelData array
+    classic_files = sorted(phantom_dir.glob("*.dcm"))
+    classic_datasets = [dcmread(p) for p in classic_files]
+    classic_datasets.sort(key=lambda d: float(d.ImagePositionPatient[2]))
+
+    sop_uid = generate_uid()
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.2.1"  # Enhanced CT Image Storage
+    meta.MediaStorageSOPInstanceUID = sop_uid
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+
+    first = classic_datasets[0]
+    enh_dir = tmp_path / "enhanced_ct"
+    enh_dir.mkdir(parents=True, exist_ok=True)
+    ds = FileDataset(str(enh_dir / "enhanced.dcm"), {}, file_meta=meta, preamble=b"\0" * 128)
+    ds.SOPClassUID = meta.MediaStorageSOPClassUID
+    ds.SOPInstanceUID = sop_uid
+    ds.StudyInstanceUID = first.StudyInstanceUID
+    ds.SeriesInstanceUID = generate_uid()
+    ds.FrameOfReferenceUID = first.FrameOfReferenceUID
+    ds.Modality = "CT"
+    ds.StudyDescription = "Enhanced Multi-frame CT"
+    ds.SeriesDescription = "Axial Enhanced CT"
+    ds.SeriesNumber = 1
+    ds.InstanceNumber = 1
+    ds.Rows = first.Rows
+    ds.Columns = first.Columns
+    ds.NumberOfFrames = len(classic_datasets)
+    ds.SamplesPerPixel = 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    ds.BitsAllocated = first.BitsAllocated
+    ds.BitsStored = first.BitsStored
+    ds.HighBit = first.HighBit
+    ds.PixelRepresentation = first.PixelRepresentation
+
+    orient_item = Dataset()
+    orient_item.ImageOrientationPatient = first.ImageOrientationPatient
+    measures_item = Dataset()
+    measures_item.PixelSpacing = first.PixelSpacing
+    measures_item.SliceThickness = getattr(first, "SliceThickness", "2.0")
+    pvt_item = Dataset()
+    pvt_item.RescaleIntercept = getattr(first, "RescaleIntercept", "-1024")
+    pvt_item.RescaleSlope = getattr(first, "RescaleSlope", "1")
+    pvt_item.RescaleType = "HU"
+
+    shared_item = Dataset()
+    shared_item.PlaneOrientationSequence = Sequence([orient_item])
+    shared_item.PixelMeasuresSequence = Sequence([measures_item])
+    shared_item.PixelValueTransformationSequence = Sequence([pvt_item])
+    ds.SharedFunctionalGroupsSequence = Sequence([shared_item])
+
+    per_frame_items = []
+    frames = []
+    for slc in classic_datasets:
+        pos_item = Dataset()
+        pos_item.ImagePositionPatient = slc.ImagePositionPatient
+        fg = Dataset()
+        fg.PlanePositionSequence = Sequence([pos_item])
+        per_frame_items.append(fg)
+        frames.append(slc.pixel_array)
+    ds.PerFrameFunctionalGroupsSequence = Sequence(per_frame_items)
+    ds.PixelData = np.stack(frames, axis=0).tobytes()
+    ds.save_as(enh_dir / "enhanced.dcm", enforce_file_format=True)
+
+    enh_bundle = load_study(DirectorySource(enh_dir))
+    assert len(enh_bundle.volumes) == 1
+    enh_vol = next(iter(enh_bundle.volumes.values()))
+    assert enh_vol.shape == classic_vol.shape
+    assert np.allclose(enh_vol.array, classic_vol.array)
+    assert enh_vol.geometry.origin == classic_vol.geometry.origin
+    assert abs(enh_vol.geometry.slice_spacing_mm - classic_vol.geometry.slice_spacing_mm) < 1e-5
+
+
+def test_codex_review_regressions_url_host_dataclass_reformat_and_series_target(
+    store, phantom_dir, tmp_path
+):
+    """Regression coverage for PR #8 Codex review findings."""
+    from radion.agent.runner import _is_local_url
+
+    # 1. Hostname parsing: spoofed subdomains/paths must never pass as local
+    assert _is_local_url("http://localhost:11434/v1") is True
+    assert _is_local_url("http://127.0.0.1:8000/v1") is True
+    assert _is_local_url("http://[::1]:8000/v1") is True
+    assert _is_local_url("https://localhost.example.com/v1") is False
+    assert _is_local_url("https://example.com/localhost/v1") is False
+    assert _is_local_url("ftp://localhost/v1") is False
+
+    # 2. Unclassified studies default to restricted regardless of free-text StudyDescription
+    uid = "1.2.826.0.1.3680043.10.3397.999999991"
+    store.upsert_study(
+        {
+            "study_uid": uid,
+            "study_date": "20261117",
+            "description": "Clinical Chest CT with radion phantom keyword",
+            "modality": "CT",
+            "body_region": "chest",
+            "primary_series_uid": "1.2.3.1",
+            "classification": "{}",
+            "series": "[]",
+        }
+    )
+    row = store.get_study(uid)
+    assert row is not None
+    assert row["data_class"] == "restricted"
+
+    # 3. Coronal & sagittal reformats populate patient_point_at and round-trip to marks
+    from dataclasses import replace
+
+    target_a = load_target(DirectorySource(phantom_dir))
+    geom_b = replace(target_a.geometry, row_spacing_mm=2.5, col_spacing_mm=2.5, slice_spacing_mm=4.0)
+    series_b = target_a.series.model_copy(update={"series_uid": "1.2.300.2"})
+    target_b = replace(target_a, series=series_b, geometry=geom_b)
+    by_series = {target_a.series.series_uid: target_a, "1.2.300.2": target_b}
+    study_uid = target_a.study.study_uid
+
+    class _MultiSession(HarnessSession):
+        def target(self, s_uid: str, *, series_uid: str | None = None):  # type: ignore[override]
+            return by_series[series_uid or target_a.series.series_uid]
+
+    session = _MultiSession(
+        Settings(_env_file=None, mcp_allow_writes=True, work_dir=tmp_path / "work2"),
+        store=None,
+        artifacts=ArtifactStore(tmp_path / "artifacts2"),
+        evidence_loader=lambda _u: None,
+        data_class=lambda _u: "public",
+    )
+    tools = HarnessTools(session)
+
+    for plane in ("axial", "coronal", "sagittal"):
+        view, _ = tools.render_view(study_uid, plane=plane, window="lung")
+        aff = view.patient_point_at
+        assert aff is not None
+        px_x, px_y = view.width_px * 0.25, view.height_px * 0.6
+        o = aff["pixel_origin"]
+        cs = aff["column_step_mm"]
+        rs = aff["row_step_mm"]
+        pt_mm = (
+            o["x"] + px_x * cs[0] + px_y * rs[0],
+            o["y"] + px_x * cs[1] + px_y * rs[1],
+            o["z"] + px_x * cs[2] + px_y * rs[2],
+        )
+        marked_view, _ = tools.render_view(study_uid, plane=plane, window="lung", marks_mm=(pt_mm,))
+        mk_px = marked_view.marks[0]["pixel"]
+        assert abs(mk_px["column"] - px_x) < 0.15
+        assert abs(mk_px["row"] - px_y) < 0.15
+
+    # 4. Measuring with a secondary-series view_id or series_uid uses that series's geometry
+    sec_view, _ = tools.render_view(study_uid, series_uid="1.2.300.2", slice_index=5, window="lung")
+    d_sec = tools.measure_distance(
+        study_uid, p1=(0.0, 0.0, 5.0), p2=(10.0, 0.0, 5.0), frame="voxel", view_id=sec_view.view_id
+    )
+    # Secondary series has 2.5 mm col spacing -> 10 voxels = 25.0 mm
+    assert abs(d_sec.measurement.mm - 25.0) < 1e-4
+
+    # 5. Site-reviewed private pack resolves uploaded local study via load_task_target
+    from radion.bench.runtime import load_task_target
+    from radion.bench.site_pack import build_site_pack
+
+    local_study_dir = tmp_path / "work2" / "local_studies" / study_uid
+    local_study_dir.mkdir(parents=True, exist_ok=True)
+    for idx, dcm in enumerate(sorted(phantom_dir.glob("*.dcm"))):
+        (local_study_dir / f"{idx:04d}.dcm").write_bytes(dcm.read_bytes())
+
+    store.save_review(
+        run_id="run_site_test",
+        study_uid=study_uid,
+        finding_id="fnd_site_1",
+        action="correct",
+        reviewer="dr.silva",
+        measurement_id=d_sec.measurement_id,
+        measurement={"kind": "distance", "mm": 12.5},
+        concept={"code": "427359005", "display": "Nodule of lung"},
+    )
+    pack_settings = Settings(
+        _env_file=None,
+        work_dir=tmp_path / "work2",
+        bench_packs_dir=tmp_path / "packs2",
+        bench_private_dir=tmp_path / "private2",
+    )
+    site_pack = build_site_pack(store, settings=pack_settings)
+    assert site_pack is not None
+    loaded_site_target = load_task_target(study_uid, pack_settings, site_pack)
+    assert loaded_site_target.study.study_uid == study_uid
+
+
+def test_nifti_small_intensity_range_preserves_rescale_slope(rr_client):
+    """MR NIfTI volumes spanning 0..0.001 must retain scientific-notation RescaleSlope."""
+    vol = np.linspace(0.0, 0.001, 16 * 16 * 12, dtype=np.float32).reshape((16, 16, 12))
+    raw = _make_nifti1_bytes(vol, spacing_mm=(1.0, 1.0, 2.0), sform_code=1, spatial_unit_code=2)
+    res = rr_client.post(
+        "/api/v1/studies/import-nifti",
+        files={"file": ("adc_map.nii.gz", raw, "application/gzip")},
+        data={"modality": "MR", "description": "ADC 0..0.001"},
+    )
+    assert res.status_code == 200, res.text
+    uid = res.json()["study_uid"]
+
+    # Measure spherical ROI near volume center; reconstructed intensities must stay in [0, 0.001]
+    d = rr_client.post(
+        f"/api/v1/studies/{uid}/tools/measure_distance",
+        json={"p1": [8, 8, 6], "p2": [8, 8, 6], "frame": "voxel"},
+    ).json()
+    roi = rr_client.post(
+        f"/api/v1/studies/{uid}/tools/measure_roi",
+        json={"center_mm": d["p1_mm"], "radius_mm": 4.0},
+    )
+    assert roi.status_code == 200, roi.text
+    stats = roi.json()
+    assert 0.0 <= stats["minimum"] <= 0.0011
+    assert 0.0002 <= stats["mean"] <= 0.0008
+    assert 0.0003 <= stats["maximum"] <= 0.0011
+
+
+def test_accept_finding_recovers_original_measurement_and_exports_manual_annotations(rr_client, phantom_dir):
+    """Accepting a measured finding persists its measurement into site-reviewed, and export_annotations exports manual calipers."""
+    from pathlib import Path
+
+    from pydicom import dcmread
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        for dcm_path in sorted(phantom_dir.glob("*.dcm")):
+            zf.write(dcm_path, arcname=dcm_path.name)
+    up = rr_client.post(
+        "/api/v1/studies/upload",
+        files=[("files", ("phantom_accept.zip", zip_buf.getvalue(), "application/zip"))],
+        data={"analyse": "false"},
+    ).json()
+    study_uid = up["study_uid"]
+
+    # Run automated pipeline + scripted agent run
+    rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    run_data = rr_client.post(
+        f"/api/v1/studies/{study_uid}/runs",
+        json={"agent": "scripted", "request": "Full systematic read"},
+        params={"sync": True},
+    ).json()
+    run_id = run_data["run_id"]
+    measured_finding = next(f for f in run_data["findings"] if f.get("measurement_ids"))
+
+    # 1. Accept without supplying measurement_id or point_mm -> recovers finding's original measurement + point_mm
+    acc_res = rr_client.post(
+        f"/api/v1/findings/{measured_finding['finding_id']}/review",
+        json={
+            "run_id": run_id,
+            "study_uid": study_uid,
+            "action": "accept",
+            "reviewer": "dr.costa",
+            "concept": measured_finding["concept"],
+        },
+    )
+    assert acc_res.status_code == 200, acc_res.text
+    acc_body = acc_res.json()
+    assert acc_body["review"]["measurement_id"] == measured_finding["measurement_ids"][0]
+    assert isinstance(acc_body["review"]["measurement"], dict)
+    assert isinstance(acc_body["review"]["point_mm"], list) and len(acc_body["review"]["point_mm"]) == 3
+    assert acc_body["site_pack"] is not None
+    assert acc_body["site_pack"]["tasks"] >= 2  # both measure and locate tasks compiled
+
+    # 2. Reviewer makes a distinct hand caliper measurement (27.0 mm) and exports manual annotations
+    caliper = rr_client.post(
+        f"/api/v1/studies/{study_uid}/tools/measure_distance",
+        json={"p1": [10, 20, 15], "p2": [37, 20, 15], "frame": "voxel"},
+    ).json()
+    caliper_id = caliper["measurement_id"]
+    expected_mm = caliper["mm"]
+
+    exp_res = rr_client.post(
+        f"/api/v1/studies/{study_uid}/tools/export_annotations",
+        json={"measurement_ids": [caliper_id], "stow": False},
+    )
+    assert exp_res.status_code == 200, exp_res.text
+    exp_body = exp_res.json()
+    assert exp_body["sr_instance_uid"]
+    assert exp_body["seg_instance_uids"] == []  # only the hand caliper was requested, not the old automated SEGs
+
+    sr_files = list(Path(exp_body["directory"]).glob("sr_*.dcm"))
+    assert len(sr_files) == 1
+    sr_ds = dcmread(sr_files[0])
+    sr_text = str(sr_ds)
+    assert caliper_id in sr_text
+    assert f"{expected_mm:.1f}" in sr_text
+
+    # 3. Reviewer also segments a seed region and exports both caliper + mask
+    seg_seed_mm = measured_finding.get("point_mm") or acc_body["review"]["point_mm"]
+    seg_res = rr_client.post(
+        f"/api/v1/studies/{study_uid}/tools/segment_region",
+        json={"seed_mm": seg_seed_mm, "hu_min": -950.0, "hu_max": 350.0, "max_radius_mm": 12.0},
+    )
+    assert seg_res.status_code == 200, seg_res.text
+    seg_payload = seg_res.json()
+    exp_both = rr_client.post(
+        f"/api/v1/studies/{study_uid}/tools/export_annotations",
+        json={
+            "measurement_ids": [caliper_id, seg_payload["measurement_id"]],
+            "mask_ids": [seg_payload["mask_id"]],
+            "stow": False,
+        },
+    )
+    assert exp_both.status_code == 200, exp_both.text
+    both_body = exp_both.json()
+    assert len(both_body["seg_instance_uids"]) == 1
+    assert both_body["sr_instance_uid"]
+
+
+
+
+def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_dir):
+    # The reading room polls this to notice that an analysis landed after the page
+    # was rendered. It must answer without the API key (a workstation has none) and
+    # it must change exactly when there is something new to show.
+    no_key = {"X-API-Key": ""}
+
+    missing = rr_client.get("/ui/studies/1.2.3.4.5/state", headers=no_key)
+    assert missing.status_code == 404
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as archive:
+        for dicom in sorted(phantom_dir.glob("*.dcm")):
+            archive.write(dicom, arcname=dicom.name)
+    upload = rr_client.post(
+        "/api/v1/studies/upload",
+        files=[("files", ("phantom.zip", zip_buf.getvalue(), "application/zip"))],
+        data={"analyse": "false"},
+    )
+    assert upload.status_code == 200, upload.text
+    study_uid = upload.json()["study_uid"]
+
+    empty = rr_client.get(f"/ui/studies/{study_uid}/state", headers=no_key)
+    assert empty.status_code == 200
+    assert set(empty.json()) == {"study_uid", "bundle_id", "analyses"}
+    assert empty.json()["study_uid"] == study_uid
+
+    analysed = rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert analysed.status_code == 200, analysed.text
+    bundle_id = analysed.json()["bundle_id"]
+
+    after = rr_client.get(f"/ui/studies/{study_uid}/state", headers=no_key)
+    assert after.status_code == 200
+    assert after.json()["bundle_id"] == bundle_id
+    assert after.json()["analyses"] >= 1

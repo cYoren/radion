@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}radion: Report {{ run.bundle_id }}{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Preliminary report</h1>
+  <p class="sub"><span class="mono uid">{{ run.study_uid }}</span><br>Bundle <span class="mono">{{ run.bundle_id }}</span>{% if run.created_at %}, {{ run.created_at.strftime("%Y-%m-%d %H:%M") }}{% endif %}</p>
+</div>
+
+<section class="section">
+  <div class="section-head"><h2>Metrics</h2></div>
+  <dl class="stats">
+    <div><dt>Wall time</dt><dd>{{ metrics.total_wall_time_s }} s</dd></div>
+    <div><dt>Inference</dt><dd>{{ metrics.inference_time_s }} s</dd></div>
+    <div><dt>GPU-seconds</dt><dd>{{ metrics.gpu_seconds }} s</dd></div>
+    <div><dt>Peak VRAM</dt><dd>{{ metrics.peak_vram_mb }} MB</dd></div>
+    <div><dt>Est. compute cost</dt><dd>${{ "%.4f"|format(metrics.estimated_cost_usd) }}</dd></div>
+    <div><dt>Artifacts</dt><dd>{{ (metrics.evidence_artifacts_bytes / 1024 / 1024)|round(1) }} MB</dd></div>
+  </dl>
+</section>
+
+{% if report %}
+<section class="section">
+  <div class="section-head"><h2>Impression</h2></div>
+  <div class="impression">
+    {% for line in report.impression %}<p>{{ line }}</p>{% endfor %}
+  </div>
+  <p class="note" style="margin:16px 0 0">
+    Report engine: {{ report.engine.name }} {{ report.engine.version }}.
+    {% if report.engine.external_transmission %}External transmission enabled.{% else %}No data left this machine.{% endif %}
+  </p>
+</section>
+{% endif %}
+
+<section class="section">
+  <div class="section-head"><h2>Evidence</h2></div>
+  <div class="table-wrap">
+  <table class="stack">
+    <caption class="sr-only">Structured findings in this report</caption>
+    <thead><tr><th>Finding</th><th>Evidence</th><th>Measurements</th><th>Trace</th></tr></thead>
+    <tbody>
+    {% for f in evidence.findings %}
+      <tr>
+        <td data-label="Finding">
+          <strong>{{ f.concept.display }}</strong>
+          {% if f.laterality not in ("n/a", "unspecified") %}<span class="note">, {{ f.laterality }}</span>{% endif %}
+          <br>
+          <span class="state {{ 'state--present' if f.presence == 'present' else ('state--absent' if f.presence == 'absent' else 'state--muted') }}">{{ f.presence }}</span>
+          {% if f.severity %}<span class="note">Severity {{ f.severity }}</span>{% endif %}
+          {% if f.status == "conflicting" %}<span class="conflict">Tools disagree</span>{% endif %}
+          {% if f.status == "single_source" %}<span class="note">Single tool</span>{% endif %}
+          <br><span class="note">{{ f.summary }}</span>
+        </td>
+        <td data-label="Evidence">
+          <span class="grade" aria-label="evidence grade {{ f.grade }}">{{ f.grade }}</span>
+          <details style="margin-top:6px"><summary>Why this grade</summary>
+            <div class="note">{{ f.grade_rationale }}</div>
+            <div class="note" style="margin-top:4px">{{ f.consolidation_method }}</div>
+            {% if f.consensus_confidence.value is not none %}
+              <div class="note">Consensus {{ f.consensus_confidence.value }} ({{ f.consensus_confidence.kind }})
+                {% if f.consensus_confidence.interpretation %}, {{ f.consensus_confidence.interpretation }}{% endif %}
+                {% if f.consensus_confidence.calibration %}, calibrated: {{ f.consensus_confidence.calibration }}{% endif %}
+              </div>
+            {% endif %}
+          </details>
+        </td>
+        <td data-label="Measurements" class="note">
+          {% for m in f.measurements %}
+            {{ m.concept.display }}: <strong class="num">{{ m.quantity.value }} {{ m.quantity.unit }}</strong>
+            {% if m.quantity.uncertainty %}, ± {{ m.quantity.uncertainty }}{% endif %}<br>
+          {% else %}—{% endfor %}
+        </td>
+        <td data-label="Trace"><a href="/runs/{{ run.bundle_id }}/findings/{{ f.id }}">Trace</a></td>
+      </tr>
+    {% endfor %}
+    {% if not evidence.findings %}
+      <tr><td colspan="4" class="note">No findings were produced.</td></tr>
+    {% endif %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+{% if evidence.conflicts %}
+<section class="section">
+  <div class="section-head"><h2>Disagreement</h2></div>
+  <div class="note-well note-well--strong">
+    {% for c in evidence.conflicts %}
+      <p style="margin:0 0 8px">
+        <strong>{{ c.kind }}</strong>
+        {{ c.description }}
+        {% if c.magnitude is not none %}<span class="note">(magnitude {{ c.magnitude }})</span>{% endif %}
+      </p>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% for section in report.sections if report %}
+  {% if section.title != "Limitations" %}
+  <section class="section">
+    <div class="section-head"><h2>{{ section.title }}</h2></div>
+    {% for item in section['items'] %}
+      <p>{{ item.text }}</p>
+    {% endfor %}
+  </section>
+  {% endif %}
+{% endfor %}
+
+<section class="section">
+  <div class="section-head"><h2>Limitations</h2></div>
+  {% for item in report.limitations if report %}
+    <p class="note">{{ item }}</p>
+  {% endfor %}
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>Provenance</h2></div>
+  <div class="table-wrap">
+  <table class="stack">
+    <caption class="sr-only">Tools and inputs that produced this report</caption>
+    <thead><tr><th>Tool</th><th>Version</th><th>Adapter</th><th>Licence</th><th>Input</th><th>Time</th><th>Device</th></tr></thead>
+    <tbody>
+    {% for r in evidence.runs if r.provenance %}
+      <tr>
+        <td data-label="Tool" class="mono">{{ r.tool_id }}</td>
+        <td data-label="Version">{{ r.tool_version }}</td>
+        <td data-label="Adapter" class="mono note">{{ r.provenance.adapter }}</td>
+        <td data-label="Licence" class="note">{{ r.provenance.code_license }}{% if r.provenance.weights_license %} / weights {{ r.provenance.weights_license }}{% endif %}</td>
+        <td data-label="Input" class="mono note">{{ r.provenance.input.series_uid[:24] }}… ({{ r.provenance.input.num_instances }} images)</td>
+        <td data-label="Time" class="note num">{{ r.provenance.resource.wall_time_s }} s</td>
+        <td data-label="Device" class="note">{{ r.provenance.resource.device }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<div class="link-row" style="margin-top:32px">
+  <a href="/runs/{{ run.bundle_id }}/evidence.json">Evidence JSON</a>
+  <a href="/studies/{{ run.study_uid }}">Study</a>
+  <a href="{{ viewer_url }}/viewer?StudyInstanceUIDs={{ run.study_uid }}" target="_blank" rel="noopener">Open in OHIF</a>
+</div>
+
+{% endblock %}

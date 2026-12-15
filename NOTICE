@@ -1,0 +1,21 @@
+radion
+Copyright 2026 radion contributors
+
+This product is licensed under the GNU Affero General Public License,
+version 3 or (at your option) any later version. See LICENSE.
+
+This product includes software developed at the radion project.
+Third-party components are consumed as dependencies or across process/network
+boundaries and remain under their own licences. See LICENSE_MATRIX.md for the
+full inventory, including the distinction between code licences and model
+weights licences.
+Notable boundaries:
+  * Orthanc (GPLv3+ core, some AGPLv3+ plugins) is used as a separate service
+    reached over DICOMweb/DICOM. No Orthanc code is linked into this project.
+  * OHIF Viewer (MIT) is used as an unmodified container image.
+  * Clinical concept codes are derived from the DICOM standard vocabulary shipped
+    with pydicom; no terminology distribution is included.
+  * The demo radiographs come from NIH ChestX-ray14 via the chehablab/NIHChestXR
+    mirror (CC0-1.0 tag). See demo-data/README.md for dataset provenance.
+  * Agent Runs theme tokens are adapted from T3 Code (MIT), copyright 2026 T3 Tools Inc.
+    The full MIT notice ships in radion/api/templates/agent_runs.css.

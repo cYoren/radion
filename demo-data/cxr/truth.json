@@ -1,0 +1,145 @@
+{
+  "note": "Public de-identified demo data from NIH ChestX-ray14. Ground truth is the cohort's NLP-derived label, not a reader study. Never copy this file into a clinical system.",
+  "cases": [
+    {
+      "directory": "case-01-pneumothorax",
+      "findings": [
+        "pneumothorax"
+      ],
+      "split": "test",
+      "label_indices": [
+        8
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.41671059809229425340013921122180623366"
+    },
+    {
+      "directory": "case-02-pneumothorax",
+      "findings": [
+        "pneumothorax"
+      ],
+      "split": "test",
+      "label_indices": [
+        8
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.37502493925866914981641270001374979789"
+    },
+    {
+      "directory": "case-03-effusion",
+      "findings": [
+        "pleural_effusion"
+      ],
+      "split": "test",
+      "label_indices": [
+        3
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.21592243755423561518718744525718630769"
+    },
+    {
+      "directory": "case-04-effusion",
+      "findings": [
+        "pleural_effusion"
+      ],
+      "split": "test",
+      "label_indices": [
+        3
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.96867766145932376469553149023569164090"
+    },
+    {
+      "directory": "case-05-consolidation",
+      "findings": [
+        "lung_consolidation"
+      ],
+      "split": "test",
+      "label_indices": [
+        9
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.20854476829477047801369100448532539903"
+    },
+    {
+      "directory": "case-06-consolidation",
+      "findings": [
+        "lung_consolidation"
+      ],
+      "split": "test",
+      "label_indices": [
+        9
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.20855643612794209500137988659262489827"
+    },
+    {
+      "directory": "case-07-cardiomegaly",
+      "findings": [
+        "cardiomegaly"
+      ],
+      "split": "test",
+      "label_indices": [
+        2
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.7303408961842182105688253337782977390"
+    },
+    {
+      "directory": "case-08-cardiomegaly",
+      "findings": [
+        "cardiomegaly"
+      ],
+      "split": "test",
+      "label_indices": [
+        2
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.79176878877247074699908983035750968560"
+    },
+    {
+      "directory": "case-09-mixed",
+      "findings": [
+        "pneumothorax",
+        "pleural_effusion"
+      ],
+      "split": "test",
+      "label_indices": [
+        3,
+        8
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.29548700431395135239249380691307122063"
+    },
+    {
+      "directory": "case-10-mixed",
+      "findings": [
+        "pleural_effusion",
+        "cardiomegaly"
+      ],
+      "split": "test",
+      "label_indices": [
+        2,
+        3
+      ],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.17676096983034709622887055866467314037"
+    },
+    {
+      "directory": "case-11-no-finding",
+      "findings": [],
+      "split": "test",
+      "label_indices": [],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.2933790883670060102768050384208565962"
+    },
+    {
+      "directory": "case-12-no-finding",
+      "findings": [],
+      "split": "test",
+      "label_indices": [],
+      "cohort": "NIH ChestX-ray14 (public, de-identified)",
+      "study_uid": "1.2.826.0.1.3680043.8.498.72387368167599775781676921584941062888"
+    }
+  ]
+}

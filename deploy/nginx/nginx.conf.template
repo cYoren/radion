@@ -1,0 +1,105 @@
+worker_processes auto;
+
+events { worker_connections 1024; }
+
+http {
+  include       /etc/nginx/mime.types;
+  default_type  application/octet-stream;
+  sendfile      on;
+  client_max_body_size 2g;      # DICOM series and SEG objects
+  proxy_read_timeout 300s;
+
+  # Long study UIDs and DICOMweb query strings can exceed the default.
+  large_client_header_buffers 4 32k;
+
+  # Resolve container names through Docker's DNS on every request. With static
+  # proxy_pass names, nginx caches the IP at startup and returns 502 after a
+  # container is recreated.
+  resolver 127.0.0.11 valid=10s ipv6=off;
+
+  # ---------------------------------------------------------------------------
+  # Console origin: the evidence console owns "/" here. The viewer is a separate
+  # origin (below) because a static SPA cannot share "/" with the console.
+  # ---------------------------------------------------------------------------
+  server {
+    listen 8080;
+    server_name _;
+
+    location /api/ {
+      set $api api:8811;
+      proxy_pass http://$api;
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_buffering off;
+    }
+    location /ui/ {
+      set $api api:8811;
+      proxy_pass http://$api;
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_buffering off;
+    }
+    location /healthz   { set $api api:8811; proxy_pass http://$api; }
+    location /runs/     { set $api api:8811; proxy_pass http://$api; }
+    location /studies/  { set $api api:8811; proxy_pass http://$api; }
+    location /worklist  { set $api api:8811; proxy_pass http://$api; }
+    location /docs      { set $api api:8811; proxy_pass http://$api; }
+    location /openapi.json { set $api api:8811; proxy_pass http://$api; }
+
+    # Orthanc DICOMweb, so console links to stored studies resolve. Credentials
+    # are injected because browsers do not prompt for XHR requests.
+    location /dicom-web/ {
+      set $archive orthanc:8042; proxy_pass http://$archive;
+      proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host $host;
+      proxy_pass_request_headers on;
+      proxy_buffering off;
+    }
+    location /wado {
+      set $archive orthanc:8042; proxy_pass http://$archive;
+      proxy_set_header Host $host;
+      proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";
+    }
+
+    # Everything else is the console.
+    location / {
+      set $api api:8811;
+      proxy_pass http://$api;
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+    }
+  }
+
+  # ---------------------------------------------------------------------------
+  # Viewer origin: OHIF at "/", with DICOMweb on the same origin (no CORS).
+  # Keeping it on its own port means neither app needs a base-path rewrite.
+  # ---------------------------------------------------------------------------
+  server {
+    listen 8081;
+    server_name _;
+
+    location /dicom-web/ {
+      set $archive orthanc:8042; proxy_pass http://$archive;
+      proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host $host;
+      proxy_pass_request_headers on;
+      proxy_buffering off;
+    }
+    location /wado {
+      set $archive orthanc:8042; proxy_pass http://$archive;
+      proxy_set_header Host $host;
+      proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";
+    }
+
+    location / {
+      set $viewer ohif:80;
+      proxy_pass http://$viewer;
+      proxy_set_header Host $host;
+      proxy_http_version 1.1;
+    }
+  }
+}

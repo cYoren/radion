@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block title %}radion: Agent scorecard{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <h1>Agent benchmark scorecard</h1>
+  <p class="sub">Objective engineering measurements across modalities and skills, reproducible from content-addressed task packs and the run ledger. Skills (measure, locate, interpret) are never averaged together. Not clinical validation.</p>
+</div>
+
+<section class="section" style="margin-top:16px">
+  <div class="section-head"><h2>Installed task packs</h2></div>
+  {% if packs %}
+  <div class="table-wrap">
+  <table class="stack">
+    <thead>
+      <tr><th>Pack</th><th>Version</th><th>Modalities</th><th>Tasks (Public / Hidden)</th><th>Digest</th></tr>
+    </thead>
+    <tbody>
+    {% for p in packs %}
+      <tr>
+        <td data-label="Pack">
+          <strong class="mono">{{ p.pack_id }}</strong>
+          {% if p.is_site_pack %}<span class="badge badge--restricted">private site pack</span>{% else %}<span class="badge badge--public">public</span>{% endif %}
+          <br><span class="note">{{ p.title }}</span>
+        </td>
+        <td data-label="Version" class="mono">{{ p.version }}</td>
+        <td data-label="Modalities">{{ p.modalities|join(", ") }}</td>
+        <td data-label="Tasks" class="num">{{ p.tasks }} ({{ p.public }} / {{ p.hidden }})</td>
+        <td data-label="Digest" class="mono note">{{ p.digest[:16] }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="note">No task packs installed in <code>RADION_BENCH_PACKS_DIR</code>. Run <code>./scripts/try-it.sh</code> to build and score the phantom pack.</p>
+  {% endif %}
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <h2>Scores by skill, family &amp; mode</h2>
+    <form method="get" action="/scorecard" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <select name="pack" aria-label="Filter by pack">
+        <option value="">All packs</option>
+        {% for p in packs %}
+        <option value="{{ p.pack_id }}" {% if filters.pack == p.pack_id %}selected{% endif %}>{{ p.pack_id }}</option>
+        {% endfor %}
+      </select>
+      <select name="skill" aria-label="Filter by skill">
+        <option value="">All skills</option>
+        <option value="measure" {% if filters.skill == "measure" %}selected{% endif %}>measure</option>
+        <option value="locate" {% if filters.skill == "locate" %}selected{% endif %}>locate</option>
+        <option value="interpret" {% if filters.skill == "interpret" %}selected{% endif %}>interpret</option>
+      </select>
+      <select name="mode" aria-label="Filter by mode">
+        <option value="">Both modes</option>
+        <option value="no_hints" {% if filters.mode == "no_hints" %}selected{% endif %}>no_hints</option>
+        <option value="hints" {% if filters.mode == "hints" %}selected{% endif %}>hints</option>
+      </select>
+      <button type="submit" class="btn btn--sm btn--quiet">Filter</button>
+    </form>
+  </div>
+
+  {% if rows %}
+  <div class="table-wrap">
+  <table class="stack">
+    <thead>
+      <tr>
+        <th>Skill</th>
+        <th>Family</th>
+        <th>Agent</th>
+        <th>Mode</th>
+        <th>Tasks</th>
+        <th>Pass / Hit rate</th>
+        <th>Error / Dice</th>
+        <th>Mean calls</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td data-label="Skill"><span class="badge">{{ r.skill }}</span></td>
+        <td data-label="Family"><strong>{{ r.family }}</strong><br><span class="note mono">{{ r.pack_id }}</span></td>
+        <td data-label="Agent" class="mono">
+          {% if r.agent_label == "oracle" %}<span class="badge badge--public">oracle (ceiling)</span>
+          {% elif r.agent_label == "scripted" %}<span class="badge">scripted (floor)</span>
+          {% else %}<strong>{{ r.agent_label }}</strong>{% endif %}
+        </td>
+        <td data-label="Mode" class="mono note">{{ r.mode }}</td>
+        <td data-label="Tasks" class="num">{{ r.tasks }}</td>
+        <td data-label="Pass / Hit rate" class="num">
+          {% if r.within_tolerance is defined and r.within_tolerance is not none %}
+            <strong>{{ "%.1f"|format(r.within_tolerance * 100) }} %</strong>
+          {% elif r.hit_rate is defined and r.hit_rate is not none %}
+            <strong>{{ "%.1f"|format(r.hit_rate * 100) }} %</strong>
+          {% else %}—{% endif %}
+        </td>
+        <td data-label="Error / Dice" class="num note">
+          {% if r.mean_abs_error is defined and r.mean_abs_error is not none %}
+            MAE {{ "%.2f"|format(r.mean_abs_error) }} {{ r.unit or "" }}
+          {% elif r.mean_dice is defined and r.mean_dice is not none %}
+            Dice {{ "%.3f"|format(r.mean_dice) }}
+          {% else %}—{% endif %}
+        </td>
+        <td data-label="Mean calls" class="num note">{{ "%.1f"|format(r.cost.calls) if r.cost and r.cost.calls is defined else "—" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty">
+    <h3>No scored runs in the ledger yet</h3>
+    <p class="note">Run <code>radion bench run --pack phantom-chest-ct --agent oracle</code> or score an external agent over MCP with <code>start_task</code> / <code>submit_answer</code>.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="section">
+  <div class="section-head"><h2>Recent ledger runs &amp; shareable replays</h2></div>
+  {% if recent_runs %}
+  <div class="table-wrap">
+  <table class="stack">
+    <thead>
+      <tr><th>Run</th><th>Agent</th><th>Target</th><th>Mode</th><th>Status</th><th>Calls</th><th>Replay</th></tr>
+    </thead>
+    <tbody>
+    {% for run in recent_runs %}
+      <tr>
+        <td data-label="Run" class="mono">{{ run.run_id }}</td>
+        <td data-label="Agent" class="mono">{{ run.agent_label }}</td>
+        <td data-label="Target" class="mono note">
+          {% if run.task_id %}{{ run.task_id }}{% elif run.study_uid %}<a href="/studies/{{ run.study_uid }}">{{ run.study_uid[:28] }}…</a>{% else %}—{% endif %}
+        </td>
+        <td data-label="Mode" class="mono note">{{ run.mode }}</td>
+        <td data-label="Status">{{ run.status }}</td>
+        <td data-label="Calls" class="num">{{ run.cost.get("calls", 0) if run.cost else 0 }}</td>
+        <td data-label="Replay"><a class="btn btn--sm btn--quiet" href="/runs/{{ run.run_id }}/replay">Replay</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="note">No runs recorded yet.</p>
+  {% endif %}
+</section>
+
+{% endblock %}

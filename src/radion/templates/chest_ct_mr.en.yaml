@@ -1,0 +1,24 @@
+exam_type: chest_ct_mr
+language: en
+title: Chest MRI
+sections:
+  - id: technique
+    title: Technique
+    required_checks:
+      - sequences
+      - contrast
+    not_checked: The sequence set was not verified in this draft.
+  - id: lungs
+    title: Lungs
+    required_checks:
+      - lesion
+    not_checked: The lungs were not systematically reviewed in this draft.
+  - id: mediastinum
+    title: Mediastinum
+    required_checks:
+      - mass
+      - lymph_nodes
+    not_checked: The mediastinum was not systematically reviewed in this draft.
+  - id: impression
+    title: Impression
+    required_checks: []

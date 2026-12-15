@@ -1,0 +1,133 @@
+{# Package 3.3: per-toolset permissions. A toolset set to `ask` pauses the run
+   and this card asks the reader, at the moment of use, with the console
+   credential (never the agent's API key). It polls for its own pending question
+   so it needs no other change to the page. #}
+<style>
+  .permission-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 10px 0 4px;
+  }
+  .permission-card[hidden] { display: none; }
+  .permission-card .permission-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+  .permission-card .permission-ask {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .permission-card .permission-meta {
+    margin: 0;
+    font-size: 11.5px;
+  }
+  .permission-card .permission-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 2px;
+  }
+</style>
+<div
+  id="permission-card"
+  class="note-well note-well--strong permission-card"
+  role="alertdialog"
+  aria-live="assertive"
+  aria-label="Agent paused: permission required"
+  hidden
+>
+  <div class="permission-head">
+    <span class="pulse-dot is-warn" aria-hidden="true"></span>
+    <strong>Agent paused: permission required</strong>
+  </div>
+  <p class="permission-ask" id="permission-ask"></p>
+  <p class="permission-meta note" id="permission-meta"></p>
+  <div class="permission-actions">
+    <button type="button" class="btn btn--sm" id="permission-approve">Approve for this run</button>
+    <button type="button" class="btn btn--sm btn--quiet" id="permission-deny">Deny</button>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var studyUid = {{ study.study_uid | tojson }};
+  var base = "/ui/studies/" + encodeURIComponent(studyUid) + "/permissions";
+  var card = document.getElementById("permission-card");
+  var askEl = document.getElementById("permission-ask");
+  var metaEl = document.getElementById("permission-meta");
+  var approveBtn = document.getElementById("permission-approve");
+  var denyBtn = document.getElementById("permission-deny");
+  if (!card || !askEl || !metaEl) return;
+
+  var current = null;
+  var busy = false;
+
+  function hide() {
+    current = null;
+    card.hidden = true;
+  }
+
+  function show(pending) {
+    var first = pending[0];
+    current = first;
+    askEl.textContent = first.summary || (first.tool + " on toolset " + first.toolset);
+    var extra = pending.length > 1 ? " " + pending.length + " questions are waiting; this is the oldest." : "";
+    metaEl.textContent = (first.interrupted
+      ? "Radion restarted at " + first.checkpoint_id + ". Approval runs this tool only."
+      : "Toolset " + first.toolset + " is set to ask. The run is paused until you answer.") + extra;
+    approveBtn.textContent = first.interrupted ? "Approve and resume tool" : "Approve for this run";
+    card.hidden = false;
+  }
+
+  function poll() {
+    if (busy) return;
+    fetch(base + "/pending", { headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        var pending = (data && data.pending) || [];
+        if (!pending.length) { hide(); return; }
+        show(pending);
+      })
+      .catch(function () { /* the page keeps working without this card */ });
+  }
+
+  function decide(approve) {
+    if (!current || busy) return;
+    busy = true;
+    var runId = current.run_id;
+    approveBtn.disabled = true;
+    denyBtn.disabled = true;
+    fetch(base + "/decision", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run_id: runId, approve: approve, checkpoint_id: current.checkpoint_id }),
+    })
+      .then(function (r) {
+        if (r.ok) return r.json();
+        return r.json().then(function (err) { return Promise.reject(err); });
+      })
+      .then(function (result) {
+        hide();
+        if (result.note) window.dispatchEvent(new CustomEvent("radion:checkpoint", { detail: result }));
+      })
+      .catch(function (err) {
+        metaEl.textContent = "Could not answer: " + ((err && err.detail) || err || "unknown error");
+      })
+      .then(function () {
+        busy = false;
+        approveBtn.disabled = false;
+        denyBtn.disabled = false;
+        poll();
+      });
+  }
+
+  approveBtn.addEventListener("click", function () { decide(true); });
+  denyBtn.addEventListener("click", function () { decide(false); });
+  window.setInterval(poll, 1500);
+  poll();
+})();
+</script>
