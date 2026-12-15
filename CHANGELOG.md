@@ -17,6 +17,11 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   the prompt.
 
 ### Changed
+- **Fix desktop minimize crash on Hyprland/Wayland (2026-12-15).** The Linux
+  Electron shell now runs through XWayland (`ozone-platform=x11`) because native
+  Wayland minimize hit a Chromium SIGTRAP; the second-instance handler also
+  restores, shows and focuses the existing window reliably when reopened from
+  the launcher.
 - **Installed Electron app shell (2026-12-15).** The Linux bundle now builds the
   actual Electron desktop application (frameless window with integrated window
   controls, sidebar navigation, no browser-style top bar), ships a refreshed
