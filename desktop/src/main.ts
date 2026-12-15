@@ -63,6 +63,7 @@ function startRuntime(): Promise<URL> {
 async function createWindow() {
   const worklist = await startRuntime();
   const agentRuns = new URL("/agent-runs", worklist);
+  const settingsPage = new URL("/settings", worklist);
   if (quitting) return;
   const window = new BrowserWindow({
     width: 1440,
@@ -86,15 +87,17 @@ async function createWindow() {
     preview.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate([{
-    label: "Workspace",
+    label: "Radion",
     submenu: [
-      { label: "Agent runs", click: () => void window.loadURL(agentRuns.href) },
       { label: "Worklist", click: () => void window.loadURL(worklist.href) },
-      { label: "Open in browser", click: () => void shell.openExternal(agentRuns.href) },
+      { label: "Settings", click: () => void window.loadURL(settingsPage.href) },
+      { label: "Agent runs", click: () => void window.loadURL(agentRuns.href) },
+      { type: "separator" },
+      { label: "Open in browser", click: () => void shell.openExternal(worklist.href) },
       { role: "quit" },
     ],
   }]));
-  await window.loadURL(agentRuns.href);
+  await window.loadURL(worklist.href);
 }
 
 app.whenReady().then(async () => {

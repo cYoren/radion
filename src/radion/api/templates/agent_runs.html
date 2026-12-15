@@ -42,6 +42,9 @@
     <p>Import a study in the <a href="/worklist">Worklist</a> to start a run.</p>
     {% endif %}
     {% if study or studies %}
+    {% if not model_ready %}
+    <p class="note" style="margin-bottom:12px">No model provider is configured yet. <a href="/settings">Set up a provider</a> to run the built-in model agent, or use the offline scripted read.</p>
+    {% endif %}
     <form class="run-form" id="start-run" data-study="{{ study.study_uid if study else '' }}">
       {% if not study %}
       <label for="run-source-study">Study</label>
@@ -60,7 +63,7 @@
       <div>
       <label for="run-agent">Agent</label>
       <select id="run-agent" name="agent">
-        <option value="scripted">Scripted read</option>
+        <option value="scripted">Scripted read (offline baseline)</option>
         {% if legacy_model %}<option value="runner">Configured model · {{ legacy_model }}</option>{% endif %}
         {% for provider in providers.providers if provider.local or providers.external_transmission %}
         <optgroup label="{{ provider.label }}{{ ' (external)' if not provider.local else '' }}">

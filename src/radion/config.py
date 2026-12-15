@@ -10,9 +10,11 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
+import yaml
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,6 +23,7 @@ from radion.platform import paths as platform_paths
 PLATFORM_VERSION = "0.1.1"
 # Evidence and report changes need a new content key even if the tool set is unchanged.
 PIPELINE_VERSION = "radion-pipeline-0.1.2"
+PREFERENCES_FILE = "preferences.yaml"
 
 
 def _secret_from_env(name: str, default: str = "") -> str:
@@ -217,6 +220,21 @@ class Settings(BaseSettings):
             self.providers_file = (self.desktop_root or platform_paths.data_root()) / "providers.yaml"
         return self
 
+    @model_validator(mode="after")
+    def _apply_saved_preferences(self) -> Settings:
+        # A preference saved from the local UI applies unless an environment
+        # variable explicitly wins (deployments/config stay authoritative).
+        if "RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION" in os.environ:
+            return self
+        saved = _read_preferences(Path(self.providers_file).parent / PREFERENCES_FILE)
+        if isinstance(saved.get("llm_allow_external_transmission"), bool):
+            object.__setattr__(
+                self,
+                "llm_allow_external_transmission",
+                saved["llm_allow_external_transmission"],
+            )
+        return self
+
     @field_validator("artifacts_dir", "work_dir", "ingest_dir", mode="after")
     @classmethod
     def _ensure_dir(cls, value: Path) -> Path:
@@ -258,6 +276,45 @@ class Settings(BaseSettings):
             max_vram_gb=self.max_vram_gb,
             clinical_task=clinical_task,
         )
+
+
+def preferences_file(settings: Settings) -> Path:
+    """Local UI preferences next to providers.yaml (never contains secrets)."""
+    return Path(settings.providers_file).parent / PREFERENCES_FILE
+
+
+def _read_preferences(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def load_preferences(settings: Settings) -> dict:
+    return _read_preferences(preferences_file(settings))
+
+
+def save_preferences(settings: Settings, updates: dict) -> dict:
+    """Merge explicit UI preferences into the local data-root file (mode 0600)."""
+    path = preferences_file(settings)
+    data = _read_preferences(path)
+    data.update(updates)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent, text=True)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(yaml.safe_dump(data, sort_keys=True))
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return data
 
 
 @lru_cache(maxsize=1)

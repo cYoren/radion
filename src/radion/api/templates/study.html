@@ -525,6 +525,9 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
           <button type="submit" class="btn" id="btn-run-agent">Run</button>
         </div>
         {% include "_agent_model.html" %}
+        <p class="note" id="agent-model-setup" {% if llm_ready %}hidden{% endif %} style="margin:4px 0 0">
+          No model provider is configured yet. <a href="/settings">Set up a provider</a> to run the built-in model agent, or use the offline scripted baseline.
+        </p>
         <div class="prompt-chips">
           <button type="button" class="chip" data-prompt="Full systematic read">Full systematic read</button>
           <button type="button" class="chip" data-prompt="Measure largest lesion in-plane and volume">Measure target lesion</button>

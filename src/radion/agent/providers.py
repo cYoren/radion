@@ -39,8 +39,11 @@ in :mod:`radion.agent.runner` still refuses.
 
 from __future__ import annotations
 
+import contextlib
+import os
+import tempfile
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +53,7 @@ from radion.config import Settings, _secret_from_env, get_settings
 from radion.platform import paths as platform_paths
 
 PROVIDERS_FILE = "providers.yaml"
+PROVIDER_KEYS_FILE = "provider-keys.yaml"
 
 # Loopback and container-internal names: a request to one of these never leaves
 # the machine the console runs on.
@@ -84,6 +88,7 @@ class Provider:
     base_url: str
     models: tuple[str, ...]
     api_key_env: str = ""
+    key_configured: bool = False
 
     @property
     def is_local(self) -> bool:
@@ -100,6 +105,9 @@ class Provider:
             # A remote provider is unusable until the operator sets the opt-in;
             # the picker says so instead of letting the run fail later.
             "opt_in_required": not self.is_local,
+            # Whether a credential is available (environment or local store);
+            # the key itself never leaves the server.
+            "key_configured": self.key_configured,
         }
 
 
@@ -148,6 +156,55 @@ def providers_file(settings: Settings | None = None) -> Path:
     # Settings fills this in at construction; the fallback keeps the function
     # honest for a Settings built by hand in a test.
     return Path(settings.desktop_root or platform_paths.data_root()) / PROVIDERS_FILE
+
+
+def provider_keys_file(settings: Settings | None = None) -> Path:
+    """Local credential file next to ``providers.yaml``, mode 0600.
+    The key is never written into ``providers.yaml`` and never returned by the
+    catalogue. A real environment variable (``api_key_env``) still wins when set.
+    """
+    settings = settings or get_settings()
+    return providers_file(settings).parent / PROVIDER_KEYS_FILE
+
+
+def _write_private(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent, text=True)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def load_provider_keys(settings: Settings | None = None) -> dict[str, str]:
+    path = provider_keys_file(settings)
+    if not path.is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if isinstance(v, str) and v}
+
+
+def save_provider_key(settings: Settings | None, provider_id: str, key: str) -> None:
+    """Save or clear a provider key in the local private credential file."""
+    path = provider_keys_file(settings)
+    keys = load_provider_keys(settings)
+    pid = provider_id.strip()
+    if key and key.strip():
+        keys[pid] = key.strip()
+    else:
+        keys.pop(pid, None)
+    _write_private(path, yaml.safe_dump(keys, sort_keys=True))
 
 
 def _configured_provider(settings: Settings) -> Provider:
@@ -251,6 +308,12 @@ def load_catalog(settings: Settings | None = None) -> ProviderCatalog:
 
     if not providers:
         providers = [_configured_provider(settings)]
+    saved_keys = load_provider_keys(settings)
+    annotated: list[Provider] = []
+    for provider in providers:
+        env_key = _secret_from_env(provider.api_key_env) if provider.api_key_env else ""
+        annotated.append(replace(provider, key_configured=bool(env_key or saved_keys.get(provider.id, ""))))
+    providers = annotated
 
     wanted_url = (settings.llm_base_url or "").rstrip("/")
     default = next(
@@ -299,10 +362,13 @@ def resolve_endpoint(
                 f"provider {chosen.id!r} does not offer model {wanted!r}; "
                 f"it offers: {', '.join(chosen.models)}"
             )
+        api_key = _secret_from_env(chosen.api_key_env) if chosen.api_key_env else ""
+        if not api_key:
+            api_key = load_provider_keys(settings).get(chosen.id, "")
         return Endpoint(
             model=wanted or (chosen.models[0] if chosen.models else ""),
             base_url=chosen.base_url,
-            api_key=_secret_from_env(chosen.api_key_env) if chosen.api_key_env else "",
+            api_key=api_key,
             provider_id=chosen.id,
             label=chosen.label,
         )
@@ -332,16 +398,88 @@ def run_label(settings: Settings | None = None, *, provider: str | None = None, 
     return f"{endpoint.provider_id}/{chosen}" if endpoint.provider_id else chosen
 
 
+def _read_entries(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ProviderError(f"{path}: {type(exc).__name__}: {exc}") from exc
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ProviderError(f"{path}: expected a list of providers")
+    return [entry for entry in raw if isinstance(entry, dict)]
+
+
+def _provider_entry(provider: Provider) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": provider.id,
+        "label": provider.label,
+        "kind": provider.kind,
+        "base_url": provider.base_url,
+        "models": list(provider.models),
+    }
+    if provider.api_key_env:
+        entry["api_key_env"] = provider.api_key_env
+    return entry
+
+
+def _write_entries(path: Path, entries: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(entries, sort_keys=False), encoding="utf-8")
+
+
+def validate_provider(raw: Any) -> Provider:
+    errors: list[str] = []
+    provider = _parse_provider(0, raw, errors, Path(PROVIDERS_FILE))
+    if provider is None:
+        raise ProviderError("; ".join(errors) or "invalid provider")
+    return provider
+
+
+def upsert_provider(settings: Settings | None, raw: dict) -> ProviderCatalog:
+    settings = settings or get_settings()
+    path = providers_file(settings)
+    provider = validate_provider(raw)
+    entries = _read_entries(path)
+    kept = [
+        entry for entry in entries
+        if str(entry.get("id") or "").strip().lower() != provider.id.lower()
+    ]
+    kept.append(_provider_entry(provider))
+    _write_entries(path, kept)
+    return load_catalog(settings)
+
+
+def delete_provider(settings: Settings | None, provider_id: str) -> ProviderCatalog:
+    settings = settings or get_settings()
+    path = providers_file(settings)
+    wanted = provider_id.strip().lower()
+    entries = _read_entries(path)
+    kept = [entry for entry in entries if str(entry.get("id") or "").strip().lower() != wanted]
+    _write_entries(path, kept)
+    save_provider_key(settings, provider_id, "")
+    return load_catalog(settings)
+
+
 __all__ = [
     "KINDS",
     "PROVIDERS_FILE",
+    "PROVIDER_KEYS_FILE",
     "Endpoint",
     "Provider",
     "ProviderCatalog",
     "ProviderError",
+    "delete_provider",
     "is_local_url",
     "load_catalog",
+    "load_provider_keys",
+    "provider_keys_file",
     "providers_file",
     "resolve_endpoint",
     "run_label",
+    "save_provider_key",
+    "upsert_provider",
+    "validate_provider",
 ]

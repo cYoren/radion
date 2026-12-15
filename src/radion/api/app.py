@@ -462,6 +462,61 @@ def create_app() -> FastAPI:
     def ui_list_providers() -> dict:
         return _do_providers()
 
+    @app.post("/ui/providers", dependencies=console)
+    def ui_save_provider(payload: dict) -> dict:
+        """Create or update one provider from the Settings form (opencode-style).
+
+        The API key is write-only: accepted here, stored in the local 0600
+        ``provider-keys.yaml`` next to ``providers.yaml``, and never returned.
+        """
+        from radion.agent.providers import ProviderError, save_provider_key, upsert_provider
+
+        body = dict(payload or {})
+        api_key = body.pop("api_key", None)
+        clear_key = bool(body.pop("clear_key", False))
+        raw_models = body.get("models")
+        if isinstance(raw_models, str):
+            body["models"] = [m.strip() for m in raw_models.replace("\n", ",").split(",") if m.strip()]
+        provider_id = str(body.get("id") or "").strip()
+        try:
+            upsert_provider(settings(), body)
+            if clear_key:
+                save_provider_key(settings(), provider_id, "")
+            elif isinstance(api_key, str) and api_key.strip():
+                save_provider_key(settings(), provider_id, api_key)
+        except ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _do_providers()
+
+    @app.delete("/ui/providers/{provider_id}", dependencies=console)
+    def ui_delete_provider(provider_id: str) -> dict:
+        from radion.agent.providers import ProviderError, delete_provider
+
+        try:
+            delete_provider(settings(), provider_id)
+        except ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _do_providers()
+
+    @app.post("/ui/preferences", dependencies=console)
+    def ui_save_preferences(payload: dict) -> dict:
+        """Persist explicit local UI preferences (ADR 0012 remote transmission)."""
+        from radion.config import reset_settings_cache, save_preferences
+
+        body = payload or {}
+        updates: dict = {}
+        if "llm_allow_external_transmission" in body:
+            value = body["llm_allow_external_transmission"]
+            if not isinstance(value, bool):
+                raise HTTPException(status_code=422, detail="llm_allow_external_transmission must be a boolean")
+            updates["llm_allow_external_transmission"] = value
+        if not updates:
+            raise HTTPException(status_code=422, detail="no supported preference in request")
+        save_preferences(settings(), updates)
+        reset_settings_cache()
+        state["settings"] = get_settings()
+        return _do_providers()
+
     # -- reading room & live harness actions ------------------------------
     def _do_upload(files: list[tuple[str, bytes]], *, analyse_async: bool = False) -> dict:
         from radion.dicom.upload import UploadError, ingest_uploaded_files
@@ -1423,6 +1478,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="unknown study")
         composing = not run_id and (new or study is not None)
         providers = _do_providers() if composing else {}
+        model_ready = any(provider.get("models") for provider in providers.get("providers", []))
         studies = store().list_studies(limit=100) if composing and study is None else []
         protocols = _do_list_protocols()["protocols"] if composing else []
         selected = state["ledger"].get_run(run_id) if run_id else None
@@ -1441,6 +1497,7 @@ def create_app() -> FastAPI:
             "protocols": protocols,
             "run_id": run_id,
             "providers": providers,
+            "model_ready": model_ready,
             "legacy_model": legacy_model,
         }, headers={"Cache-Control": "no-store"})
 
@@ -1456,14 +1513,11 @@ def create_app() -> FastAPI:
 
     @app.get("/settings", response_class=HTMLResponse, dependencies=console)
     def settings_page(request: Request) -> HTMLResponse:
-        return templates.TemplateResponse(request, "console_directory.html", {
+        current = settings()
+        return templates.TemplateResponse(request, "settings.html", {
             "title": "Settings",
-            "description": "Manage diagnostic tools and connect other clients to Radion.",
-            "links": [
-                ("/plugins", "Plugins", "Inspect installed tools and their status."),
-                ("/connect", "Connect", "Set up agents and integrations."),
-                ("/docs", "API", "Browse the HTTP API reference."),
-            ],
+            "providers_payload": _do_providers(),
+            "external_transmission": current.llm_allow_external_transmission,
         })
 
     @app.get("/agent", response_class=HTMLResponse, dependencies=console)
@@ -1643,7 +1697,10 @@ def create_app() -> FastAPI:
         series_list = row.get("series") or []
         if isinstance(series_list, str):
             series_list = json.loads(series_list)
-        llm_ready = bool(current.llm_model and current.llm_base_url)
+        from radion.agent.providers import load_catalog
+
+        catalog = load_catalog(current)
+        llm_ready = any(provider.models for provider in catalog.providers)
 
         return templates.TemplateResponse(
             request,

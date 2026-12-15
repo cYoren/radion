@@ -17,6 +17,15 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   the prompt.
 
 ### Changed
+- **Radiologist-first shell and in-app provider setup (2026-12-15).** Primary
+  navigation is now Worklist + Settings; Research, Agent runs, Connect, Plugins
+  and the benchmark Scorecard move into a collapsed Advanced and research
+  section of Settings. Settings manages model providers (local or remote
+  OpenAI-compatible endpoints) with a write-only local API key store
+  (`provider-keys.yaml`, 0600) and an explicit persisted remote-transmission
+  opt-in (`preferences.yaml`). The Electron desktop app opens on the Worklist,
+  and the Reading Room shows a clear "set up a provider" path when no model is
+  configured.
 - **Licence changed to AGPL-3.0-or-later and the Metabolic research layer moved out (2026-12-15).**
   The open harness is now licensed under the GNU Affero General Public License
   v3 or later (see `LICENSE`). The Metabolic study docs, dataset manifest and
