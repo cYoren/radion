@@ -419,9 +419,10 @@ def test_settings_manages_providers_and_nav_is_radiologist_first(agent_room) -> 
     client, _study_uid, provider_path = agent_room
     # Primary navigation has only the two radiologist-facing areas.
     worklist_page = client.get("/worklist").text
-    nav = worklist_page.split('<nav class="nav"', 1)[1].split("</nav>", 1)[0]
+    nav = worklist_page.split('<nav class="side-nav"', 1)[1].split("</nav>", 1)[0]
     assert "Worklist" in nav and "Settings" in nav
     assert "Research" not in nav and "Agent runs" not in nav
+    assert 'class="site-header"' not in worklist_page
     settings_page = client.get("/settings")
     assert settings_page.status_code == 200
     assert "Model providers" in settings_page.text

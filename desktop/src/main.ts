@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -62,14 +62,22 @@ function startRuntime(): Promise<URL> {
 
 async function createWindow() {
   const worklist = await startRuntime();
-  const agentRuns = new URL("/agent-runs", worklist);
-  const settingsPage = new URL("/settings", worklist);
   if (quitting) return;
   const window = new BrowserWindow({
     width: 1440,
     height: 920,
-    icon: join(__dirname, "..", "assets", "radion.ico"),
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    minWidth: 1024,
+    minHeight: 680,
+    frame: false,
+    titleBarStyle: "hidden",
+    backgroundColor: "#0b0d10",
+    icon: join(__dirname, "..", "assets", "icon.png"),
+    webPreferences: {
+      preload: join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
   });
   const allowLocalNavigation = (event: Electron.Event, url: string) => {
     if (new URL(url).origin !== worklist.origin) event.preventDefault();
@@ -86,19 +94,21 @@ async function createWindow() {
     preview.webContents.on("will-redirect", allowLocalNavigation);
     preview.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   });
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{
-    label: "Radion",
-    submenu: [
-      { label: "Worklist", click: () => void window.loadURL(worklist.href) },
-      { label: "Settings", click: () => void window.loadURL(settingsPage.href) },
-      { label: "Agent runs", click: () => void window.loadURL(agentRuns.href) },
-      { type: "separator" },
-      { label: "Open in browser", click: () => void shell.openExternal(worklist.href) },
-      { role: "quit" },
-    ],
-  }]));
   await window.loadURL(worklist.href);
 }
+
+ipcMain.on("window:minimize", (event) => {
+  BrowserWindow.fromWebContents(event.sender)?.minimize();
+});
+ipcMain.on("window:toggle-maximize", (event) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window) return;
+  if (window.isMaximized()) window.unmaximize();
+  else window.maximize();
+});
+ipcMain.on("window:close", (event) => {
+  BrowserWindow.fromWebContents(event.sender)?.close();
+});
 
 app.whenReady().then(async () => {
   if (!singleInstance) return;

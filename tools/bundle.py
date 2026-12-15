@@ -53,8 +53,9 @@ LOCKS = REPO / "tools" / "bundle-locks"
 
 _PBS = "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/"
 _ZONKY = "https://repo1.maven.org/maven2/io/zonky/test/postgres/"
-_ELECTRON_VERSION = "44.9.3"  # Keep in sync with desktop/package-lock.json.
-_ELECTRON_WINDOWS_SHA256 = "41a1ffa0541cb0f2c9b9fe920dd2cef1793ad0ea2ada1a9582958880f4d1b23c"
+_ELECTRON_VERSION = "45.7.0"  # Keep in sync with desktop/package.json.
+_ELECTRON_WINDOWS_SHA256 = "911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82"
+_ELECTRON_LINUX_SHA256 = "12d485d751fd7b301898d7186704f8826e639d9d246be12edc7f3bb0090e768d"
 
 
 @dataclass(frozen=True)
@@ -273,7 +274,15 @@ def build(target: Target, out_root: Path, cache: Path, *, installer: bool = Fals
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    resources = out / "Radion.app" / "Contents" / "Resources" if target.macos else out
+    electron_linux = target.name == "linux-x86_64"
+    if electron_linux:
+        # The Linux download is the actual Electron desktop app: executable at
+        # the root, app code and the Python/Postgres runtime under resources/.
+        resources = out / "resources" / "runtime"
+    elif target.macos:
+        resources = out / "Radion.app" / "Contents" / "Resources"
+    else:
+        resources = out
     resources.mkdir(parents=True, exist_ok=True)
 
     print(f"[{target.name}] python")
@@ -286,18 +295,22 @@ def build(target: Target, out_root: Path, cache: Path, *, installer: bool = Fals
     if installer:
         return build_windows_installer(out, cache)
 
-    print(f"[{target.name}] launcher")
-    if target.windows:
-        _write(out / "Radion.cmd", _WINDOWS_START)
-        _write(out / "Radion doctor.cmd", _WINDOWS_DOCTOR)
-    elif target.macos:
-        contents = out / "Radion.app" / "Contents"
-        (contents / "MacOS").mkdir()
-        _write(contents / "MacOS" / "radion", _MAC_START, executable=True)
-        _write(contents / "Info.plist", _MAC_PLIST.format(version=_version()))
+    if electron_linux:
+        print(f"[{target.name}] electron app")
+        build_linux_electron(out, resources, cache)
     else:
-        _write(out / "radion", _POSIX_START, executable=True)
-        _write(out / "radion.desktop", _LINUX_ENTRY, executable=True)
+        print(f"[{target.name}] launcher")
+        if target.windows:
+            _write(out / "Radion.cmd", _WINDOWS_START)
+            _write(out / "Radion doctor.cmd", _WINDOWS_DOCTOR)
+        elif target.macos:
+            contents = out / "Radion.app" / "Contents"
+            (contents / "MacOS").mkdir()
+            _write(contents / "MacOS" / "radion", _MAC_START, executable=True)
+            _write(contents / "Info.plist", _MAC_PLIST.format(version=_version()))
+        else:
+            _write(out / "radion", _POSIX_START, executable=True)
+            _write(out / "radion.desktop", _LINUX_ENTRY, executable=True)
 
     print(f"[{target.name}] archive")
     if target.windows:
@@ -308,6 +321,52 @@ def build(target: Target, out_root: Path, cache: Path, *, installer: bool = Fals
             tar.add(out / "Radion.app" if target.macos else out, arcname="Radion.app" if target.macos else out.name)
     print(f"[{target.name}] {_size(out)} unpacked, {_mb(archive.stat().st_size)} download: {archive}")
     return archive
+
+
+def _extract_zip_preserving_modes(archive_path: Path, destination: Path) -> None:
+    with zipfile.ZipFile(archive_path) as archive:
+        for info in archive.infolist():
+            archive.extract(info, destination)
+            mode = (info.external_attr >> 16) & 0o777
+            if mode:
+                (destination / info.filename).chmod(mode)
+
+
+def build_linux_electron(out: Path, runtime: Path, cache: Path) -> None:
+    """Turn the Linux runtime into the Electron desktop application."""
+    desktop = REPO / "desktop"
+    client = REPO / "client"
+    subprocess.run(["npm", "run", "build"], cwd=desktop, check=True)
+    subprocess.run(["npm", "run", "build"], cwd=client, check=True)
+    site = runtime / "python" / "lib" / "python3.12" / "site-packages"
+    client_target = site / "radion" / "api" / "static_client"
+    if client_target.exists():
+        shutil.rmtree(client_target)
+    shutil.copytree(client / "dist", client_target)
+
+    release = f"v{_ELECTRON_VERSION}"
+    electron = _fetch(
+        f"https://github.com/electron/electron/releases/download/{release}/"
+        f"electron-{release}-linux-x64.zip",
+        _ELECTRON_LINUX_SHA256,
+        cache,
+    )
+    _extract_zip_preserving_modes(electron, out)
+    (out / "electron").rename(out / "radion")
+    (out / "radion").chmod(0o755)
+    app = out / "resources" / "app"
+    app.mkdir(parents=True, exist_ok=True)
+    default_app = out / "resources" / "default_app.asar"
+    if default_app.exists():
+        default_app.unlink()
+    shutil.copy2(desktop / "package.json", app)
+    shutil.copytree(desktop / "dist", app / "dist")
+    shutil.copytree(desktop / "assets", app / "assets")
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    _write(out / "build-commit.txt", commit + "\n")
+    shutil.copy2(REPO / "LICENSE", out / "RADION-LICENSE.txt")
+    shutil.copy2(REPO / "NOTICE", out / "RADION-NOTICE.txt")
+    print(f"[linux-x86_64] electron {release} commit {commit}")
 
 
 def build_windows_installer(runtime: Path, cache: Path) -> Path:
