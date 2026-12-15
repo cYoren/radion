@@ -17,6 +17,11 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   the prompt.
 
 ### Changed
+- **Fix desktop reopen crash on Wayland (2026-12-15).** Forcing XWayland made
+  Electron's GPU process SIGSEGV in Mesa gallium on open. The Linux shell is
+  Wayland-native again; minimize now hides to the launcher (restored on reopen
+  from the dock), and the unsupported maximize control is hidden on Linux so no
+  native Wayland window-state call can hit the Chromium crash path.
 - **Real demo cases and single-image upload (2026-12-15).** The Worklist can
   load the 12 bundled public chest radiographs from the NIH ChestX-ray14 test
   split with one click (and the desktop bundle now includes `demo-data/`).
