@@ -1764,6 +1764,12 @@ def create_app() -> FastAPI:
 
         catalog = load_catalog(current)
         llm_ready = any(provider.models for provider in catalog.providers)
+        ohif_available = bool(current.viewer_url) and not (
+            current.desktop_root and current.viewer_url.rstrip("/") == "http://localhost:3000"
+        )
+        archive_export_enabled = bool(current.dicomweb_url) and not (
+            current.desktop_root and current.dicomweb_url.rstrip("/") == "http://localhost:8810/dicom-web"
+        )
 
         return templates.TemplateResponse(
             request,
@@ -1771,7 +1777,8 @@ def create_app() -> FastAPI:
             {
                 "study": _jsonable(row),
                 "series_list": series_list,
-                "archive_export_enabled": bool(current.dicomweb_url),
+                "ohif_available": ohif_available,
+                "archive_export_enabled": archive_export_enabled,
                 "runs": runs,
                 "evidence": evidence,
                 "agent_runs": [r.model_dump(mode="json") for r in agent_runs],

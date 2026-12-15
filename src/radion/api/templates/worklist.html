@@ -33,6 +33,8 @@
   flex-direction: column;
   gap: 8px;
 }
+.nifti-details summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.nifti-details[open] summary { margin-bottom: 8px; }
 .nifti-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .bulk-bar {
   display: flex;
@@ -87,7 +89,7 @@
     <div class="dropzone-copy">
       <strong>Add DICOM folder, .zip, or a single PNG/JPEG chest radiograph</strong>
       <span class="note" id="upload-status">Drop DICOM files, a .zip, or a single PNG/JPEG chest radiograph. Studies stay on this computer and are queued for analysis.</span>
-      {% if data_root %}<span class="note" style="display:block">Stored on this computer in <code>{{ data_root }}</code></span>{% endif %}
+      <span class="note" style="display:block">Studies stay on this computer.</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0">
       <input type="file" id="dicom-file-input" multiple accept=".dcm,.zip,.png,.jpg,.jpeg,application/dicom" class="sr-only">
@@ -95,21 +97,21 @@
     </div>
   </div>
 
-  <form class="nifti-box" id="nifti-form">
-    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
-      <strong style="font-size:13.5px">Import NIfTI-1 volume</strong>
-      <span class="note">Requires valid affine &amp; header units</span>
-    </div>
-    <div class="nifti-controls">
-      <input type="file" id="nifti-file" name="file" accept=".nii,.nii.gz,.gz" required style="font-size:12px;max-width:190px">
-      <select id="nifti-modality" name="modality" aria-label="Stated modality">
-        <option value="CT">CT</option>
-        <option value="MR">MR</option>
-        <option value="PT">PT</option>
-      </select>
-      <button type="submit" class="btn btn--sm btn--quiet">Import NIfTI</button>
-    </div>
-  </form>
+  <details class="nifti-box nifti-details">
+    <summary>Import a NIfTI-1 research volume</summary>
+    <form id="nifti-form">
+      <div class="nifti-controls">
+        <input type="file" id="nifti-file" name="file" accept=".nii,.nii.gz,.gz" required style="font-size:12px;max-width:190px">
+        <select id="nifti-modality" name="modality" aria-label="Stated modality">
+          <option value="CT">CT</option>
+          <option value="MR">MR</option>
+          <option value="PT">PT</option>
+        </select>
+        <button type="submit" class="btn btn--sm btn--quiet">Import</button>
+      </div>
+      <span class="note">Requires a valid affine and spatial units.</span>
+    </form>
+  </details>
 </div>
 {% if demo_count and demo_count > 0 %}
 <div class="demo-bar" aria-label="Public demo examples">
@@ -126,7 +128,7 @@
 
 <section class="section">
 {% if rows %}
-  <div class="bulk-bar" id="bulk-bar" aria-label="Bulk actions on the selection">
+  <div class="bulk-bar" id="bulk-bar" aria-label="Bulk actions on the selection" hidden>
     <div class="bulk-actions">
       <span class="note" id="bulk-count">0 selected</span>
       <button type="button" class="btn btn--sm" data-bulk-action="analyse">Analyse</button>
@@ -148,9 +150,8 @@
       <tr>
         <th class="bulk-cell"><input type="checkbox" id="bulk-all" aria-label="Select every study on this page"></th>
         <th>Study</th>
-        <th>Data class</th>
-        <th>Analysis</th>
-        <th>Reading Room</th>
+        <th>Status</th>
+        <th>Actions</th>
       </tr>
     </thead>
     <tbody>
@@ -158,27 +159,17 @@
       <tr>
         <td data-label="Select" class="bulk-cell"><input type="checkbox" class="bulk-check" value="{{ row.study_uid }}" aria-label="Select study {{ row.study_uid }}"></td>
         <td data-label="Study">
-          <a href="/studies/{{ row.study_uid }}"><strong>{{ row.description or row.study_uid[:32] }}</strong></a>
-          <br><span class="note mono uid">{{ row.study_uid[:44] }}{% if row.study_uid|length > 44 %}…{% endif %}</span>
-          <br><span class="note">{{ row.modality or "Unknown modality" }}, {{ row.body_region or "unknown region" }}</span>
+          <a href="/studies/{{ row.study_uid }}"><strong>{{ row.description or "Unnamed study" }}</strong></a>
+          <br><span class="note">{{ row.modality or "Unknown modality" }}{% if row.body_region %} · {{ row.body_region }}{% endif %}{% if row.study_date %} · {{ row.study_date[:10] }}{% endif %}</span>
         </td>
-        <td data-label="Data class">
-          {% set dc = row.data_class or "restricted" %}
-          <span class="badge {{ 'badge--public' if dc == 'public' else 'badge--restricted' }}">{{ dc }}</span>
-          {% if row.deidentified_by %}<br><span class="note">de-id: {{ row.deidentified_by }}</span>{% endif %}
-          {% if row.from_dicom is sameas false %}<br><span class="note">NIfTI (no PACS SR)</span>{% endif %}
-        </td>
-        <td data-label="Analysis" class="note">
-          {{ "Available" if row.bundle_id else "Not analysed" }}
+        <td data-label="Status" class="note">
+          {{ "Ready" if row.bundle_id else "Not analysed" }}
           {% if row.failed_tools %}<br><span class="note">Failed: {{ row.failed_tools|join(", ") }}</span>{% endif %}
         </td>
-        <td data-label="Study actions">
+        <td data-label="Actions">
           <div style="display:flex; flex-wrap:wrap; gap:4px">
             <a class="btn btn--sm" href="/studies/{{ row.study_uid }}">Open</a>
-            <a class="btn btn--sm btn--quiet" href="/agent-runs?study_uid={{ row.study_uid|urlencode }}">Start a run</a>
-            {% if row.bundle_id %}
-            <a class="btn btn--sm btn--quiet" href="/runs/{{ row.bundle_id }}">Evidence</a>
-            {% endif %}
+            <a class="btn btn--sm btn--quiet" href="/agent-runs?study_uid={{ row.study_uid|urlencode }}">Run agent</a>
           </div>
         </td>
       </tr>
@@ -300,6 +291,7 @@
   }
   function refreshCount() {
     var n = selected().length;
+    bar.hidden = n === 0;
     countEl.textContent = n + (n === 1 ? " study selected" : " studies selected");
     buttons.forEach(function(b){ b.disabled = n === 0; });
   }
