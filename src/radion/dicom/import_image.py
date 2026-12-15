@@ -11,6 +11,8 @@ reading room. It does not replace the source DICOM for a real study:
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -84,4 +86,20 @@ def write_projection_dicom(
     # physical claims. The ingester records "sizes are in pixels, not mm".
     dataset.PixelData = pixels.astype(np.uint16 if bits == 16 else np.uint8).tobytes()
     dataset.save_as(dataset.filename, enforce_file_format=True)
+    return study_uid
+
+
+def image_to_dicom(source: Path, target: Path) -> str:
+    """Write one raster image as a DX DICOM at ``target`` and return its study UID.
+    Used by the Worklist single-image upload path (PNG/JPEG).
+    """
+    source = Path(source)
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="radion-image-") as tmp:
+        study_uid = write_projection_dicom(
+            source, Path(tmp), description=f"Imported image ({source.name})"
+        )
+        written = next(Path(tmp).glob("*.dcm"))
+        shutil.move(str(written), target)
     return study_uid

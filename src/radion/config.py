@@ -156,6 +156,9 @@ class Settings(BaseSettings):
     runner_max_tokens: int = 60_000
     runner_max_seconds: float = 180.0
     upload_max_bytes: int = 536_870_912
+    # Bundled public demo cases for a fresh install (public NIH ChestX-ray14
+    # radiographs with truth metadata). Empty falls back to the repo copy.
+    demo_data_dir: Path | None = None
     viewer_url: str = "http://localhost:3000"
     # Required. /api/* answers 503 until this is set, and the MCP HTTP transport
     # refuses to start without it. Never serve this application over a network

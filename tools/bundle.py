@@ -365,6 +365,10 @@ def build_linux_electron(out: Path, runtime: Path, cache: Path) -> None:
     shutil.copy2(desktop / "package.json", app)
     shutil.copytree(desktop / "dist", app / "dist")
     shutil.copytree(desktop / "assets", app / "assets")
+    demo_data = REPO / "demo-data"
+    demo_target = out / "resources" / "demo-data"
+    if demo_data.is_dir() and not demo_target.exists():
+        shutil.copytree(demo_data, demo_target)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     _write(out / "build-commit.txt", commit + "\n")
     shutil.copy2(REPO / "LICENSE", out / "RADION-LICENSE.txt")
@@ -399,6 +403,9 @@ def build_windows_installer(runtime: Path, cache: Path) -> Path:
         shutil.copy2(desktop / "package.json", app)
         shutil.copytree(desktop / "dist", app / "dist")
         shutil.copytree(desktop / "assets", app / "assets")
+        demo_data = REPO / "demo-data"
+        if demo_data.is_dir():
+            shutil.copytree(demo_data, payload / "resources" / "demo-data")
         shutil.move(runtime, payload / "resources" / "runtime")
         _write(payload / "build-commit.txt", commit + "\n")
         shutil.copy2(REPO / "LICENSE", payload / "RADION-LICENSE.txt")

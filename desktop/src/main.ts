@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -28,13 +29,19 @@ function startRuntime(): Promise<URL> {
   const dataRoot = process.env.RADION_DESKTOP_ROOT || join(process.env.LOCALAPPDATA || app.getPath("appData"), "radion");
   const python = process.platform === "win32" ? "python/python.exe" : "python/bin/python3";
   const args = ["-I", "-m", "radion.desktop", "--no-browser", "--supervised"];
+  const demoData = process.env.RADION_DEMO_DATA_DIR || join(process.resourcesPath, "demo-data");
   const child = spawn(join(bundle, python), args, {
     cwd: bundle,
     windowsHide: true,
     // Let the supervisor pipe close on a shell crash. Windows otherwise kills
     // Python with the shell's job object before Python can stop PostgreSQL.
     detached: process.platform === "win32",
-    env: { ...process.env, RADION_BUNDLE_DIR: bundle, RADION_CONSOLE_PASSWORD: "" },
+    env: {
+      ...process.env,
+      RADION_BUNDLE_DIR: bundle,
+      RADION_CONSOLE_PASSWORD: "",
+      ...(existsSync(demoData) ? { RADION_DEMO_DATA_DIR: demoData } : {}),
+    },
   });
   runtime = child;
   child.stdin.on("error", () => {}); // The runtime may exit before we close the pipe.

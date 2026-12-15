@@ -258,3 +258,22 @@ def test_imported_raster_becomes_a_frontal_projection_without_identifiers(tmp_pa
     assert not hasattr(stored, "ImagerPixelSpacing")
     assert stored.ViewPosition == "PA"
     assert stored.BodyPartExamined == "CHEST"
+
+
+def test_image_to_dicom_writes_exact_target_file(tmp_path):
+    from PIL import Image
+
+    from radion.dicom.import_image import image_to_dicom
+
+    image_path = tmp_path / "chest.png"
+    Image.new("L", (64, 48), 120).save(image_path)
+    target = tmp_path / "wrapped" / "image.dcm"
+    study_uid = image_to_dicom(image_path, target)
+    assert target.is_file()
+    import pydicom
+
+    stored = pydicom.dcmread(target, stop_before_pixels=True)
+    assert stored.StudyInstanceUID == study_uid
+    assert stored.Modality == "DX"
+    assert stored.ViewPosition == "PA"
+    assert "chest.png" in stored.StudyDescription

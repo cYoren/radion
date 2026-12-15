@@ -62,6 +62,15 @@
 .bulk-report li { margin: 2px 0; }
 .bulk-cell { width: 1%; white-space: nowrap; }
 .bulk-cell input { margin: 0; }
+.demo-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper-2);
+  padding: 10px 14px; margin: 14px 0 4px;
+}
+.demo-bar strong { font-size: 13.5px; }
+.demo-bar .note { display: block; margin-top: 2px; }
+.demo-bar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.demo-bar .btn:disabled { opacity: 0.55; cursor: wait; }
 @media (max-width: 900px) {
   .upload-bar { grid-template-columns: 1fr; }
 }
@@ -76,8 +85,8 @@
 <div class="upload-bar" aria-label="Import exam">
   <div class="dropzone" id="dicom-dropzone">
     <div class="dropzone-copy">
-      <strong>Add DICOM folder, .zip archive, or radiograph</strong>
-      <span class="note" id="upload-status">Drop files here or browse. Uploaded exams are marked <code>restricted</code> (ADR 0014) and queued for analysis.</span>
+      <strong>Add DICOM folder, .zip, or a single PNG/JPEG chest radiograph</strong>
+      <span class="note" id="upload-status">Drop DICOM files, a .zip, or a single PNG/JPEG chest radiograph. Studies stay on this computer and are queued for analysis.</span>
       {% if data_root %}<span class="note" style="display:block">Stored on this computer in <code>{{ data_root }}</code></span>{% endif %}
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0">
@@ -102,6 +111,18 @@
     </div>
   </form>
 </div>
+{% if demo_count and demo_count > 0 %}
+<div class="demo-bar" aria-label="Public demo examples">
+  <div>
+    <strong>Try real public examples</strong>
+    <span class="note">{{ demo_count }} de-identified chest radiographs from the NIH ChestX-ray14 test split, bundled for testing the workflow. Cohort labels are NLP-derived metadata, not a reader ground truth.</span>
+  </div>
+  <div class="demo-bar-actions">
+    <button type="button" class="btn btn--sm btn--quiet" id="load-demo-cases">Load demo radiographs</button>
+    <span class="note" id="demo-load-status" role="status"></span>
+  </div>
+</div>
+{% endif %}
 
 <section class="section">
 {% if rows %}
@@ -168,7 +189,7 @@
 {% else %}
   <div class="empty">
     <h3>No studies yet</h3>
-    <p class="note">Drop a DICOM folder or zip above, or run <code>./scripts/demo.sh</code> to load the synthetic chest CT phantom and public chest radiographs.</p>
+    <p class="note">Drop a DICOM folder, .zip archive, or a single PNG/JPEG chest radiograph above{% if demo_count and demo_count > 0 %}, or load the public demo radiographs{% endif %}.</p>
   </div>
 {% endif %}
 </section>
@@ -212,6 +233,22 @@
     });
     input.addEventListener("change", function(){ uploadFiles(input.files); });
   }
+
+  var demoBtn = document.getElementById("load-demo-cases");
+  var demoStatus = document.getElementById("demo-load-status");
+  if (demoBtn) demoBtn.addEventListener("click", function(){
+    demoBtn.disabled = true;
+    demoStatus.textContent = "Loading public demo radiographs…";
+    fetch("/ui/demo-cases/load", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" })
+      .then(function(r){ return r.json().then(function(body){ if (!r.ok) throw new Error(body.detail || "Could not load demo cases"); return body; }); })
+      .then(function(result){
+        demoStatus.textContent = result.loaded
+          ? "Loaded " + result.loaded + " demo case" + (result.loaded === 1 ? "" : "s") + "; analyses queued."
+          : "Demo cases are already loaded (" + result.skipped + " present).";
+        setTimeout(function(){ location.reload(); }, 900);
+      })
+      .catch(function(error){ demoStatus.textContent = String(error); demoBtn.disabled = false; });
+  });
 
   var niftiForm = document.getElementById("nifti-form");
   if (niftiForm) {

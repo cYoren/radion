@@ -173,7 +173,7 @@ This test stays in the full suite and is not retried.
 
 Then open:
 
-* **http://localhost:8100/worklist** – the radiologist's home: recent studies, drag-and-drop DICOM/zip upload, and NIfTI-1 import
+* **http://localhost:8100/worklist** – the radiologist's home: recent studies, drag-and-drop DICOM/zip/single-image upload, one-click public demo radiographs, and NIfTI-1 import
 * **http://localhost:8100/studies/&lt;uid&gt;** – two-pane Reading Room: Live Reading Viewport (animated agent FOV crop locator, slice rail, zoomed loupe, click-to-measure calipers, 1-click OHIF toggle) + live SSE agent steps, finding review, and linked EN/PT reports
 * **http://localhost:8100/settings** – connect a model provider (local Ollama or a remote OpenAI-compatible endpoint) and manage remote transmission; advanced/research screens live in a collapsed section here
 * **http://localhost:8101/viewer** – standalone OHIF Viewer with images and AI segmentations stored in Orthanc
