@@ -1,6 +1,6 @@
 """The desktop launcher's decisions, without starting Postgres or a server.
 
-The end-to-end path (bundle -> Postgres -> worklist -> findings) is exercised on
+The end-to-end path (bundle -> Postgres -> assistant -> findings) is exercised on
 real machines by docs/DESKTOP-RELEASE.md; these pin the parts that decide
 whether a second click starts a second copy, and where the data goes.
 """
@@ -19,6 +19,20 @@ from radion import desktop
 from radion.config import Settings
 from radion.doctor import _check_paths, _check_ports, last_problem_line
 from radion.platform import desktop as platform_desktop
+
+
+def test_the_app_opens_on_the_assistant_start_screen():
+    """The shell and the browser land on the assistant start page.
+
+    The Electron readiness regex in ``desktop/src/main.ts`` matches this exact
+    URL, so the two must always move together.
+    """
+
+    assert desktop.home_url(8811) == "http://127.0.0.1:8811/assistant"
+    main_ts = Path(desktop.__file__).resolve().parents[2] / "desktop" / "src" / "main.ts"
+    shell = main_ts.read_text(encoding="utf-8")
+    assert "\\/assistant$" in shell, "the shell no longer waits for the assistant URL"
+    assert "/worklist" not in shell, "the shell still waits for the old worklist URL"
 
 
 def test_linux_desktop_root_is_per_user_and_server_root_is_untouched(tmp_path, monkeypatch):

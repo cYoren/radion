@@ -1412,7 +1412,174 @@ def create_app() -> FastAPI:
         return _do_save_study_report(study_uid, payload, x_radion_reviewer)
 
     # -- console ----------------------------------------------------------
+    def _assistant_home_data() -> tuple[dict, list[dict]]:
+        """The assistant start screen: worklist, runs, providers, protocols, permissions."""
+        from radion.agent.permissions import BROKER
+        from radion.agent.runner import pending_checkpoint
+
+        current = settings()
+        ledger = state["ledger"]
+        rows = state["store"].list_worklist(limit=50)
+        studies: list[dict] = []
+        for row in rows:
+            uid = row["study_uid"]
+            label = (row.get("description") or "").strip() or f"Study …{uid[-8:]}"
+            failed = [str(tool) for tool in (row.get("failed_tools") or [])]
+            studies.append({
+                "uid": uid,
+                "label": label,
+                "modality": row.get("modality") or "",
+                "region": row.get("body_region") or "",
+                "date": str(row.get("study_date") or "")[:10],
+                "dataClass": row.get("data_class") or "",
+                "failedTools": failed,
+                "hasBundle": bool(row.get("bundle_id")),
+                "letter": next((ch.upper() for ch in label if ch.isalnum()), "S"),
+            })
+        status_copy = {
+            "open": ("Running", "accent"),
+            "answered": ("Finished", "ok"),
+            "abandoned": ("Abandoned", "off"),
+            "budget_exceeded": ("Budget exceeded", "warn"),
+            "cancelled": ("Stopped", "off"),
+            "interrupted": ("Interrupted", "warn"),
+            "error": ("Failed", "warn"),
+        }
+        runs: list[dict] = []
+        for run in ledger.workspace_runs(history_limit=30):
+            if not run.study_uid or run.pack_id:
+                continue
+            needs_approval = False
+            if run.status == "open":
+                try:
+                    needs_approval = bool(
+                        BROKER.pending(run.run_id) or pending_checkpoint(ledger, run)
+                    )
+                except Exception:  # pragma: no cover - defensive for a stale run
+                    needs_approval = False
+            label, tone = status_copy.get(run.status, (run.status.replace("_", " ").title(), "off"))
+            if needs_approval:
+                label, tone = "Needs approval", "warn"
+            runs.append({
+                "id": run.run_id,
+                "studyUid": run.study_uid,
+                "studyLabel": next(
+                    (s["label"] for s in studies if s["uid"] == run.study_uid),
+                    f"Study …{run.study_uid[-8:]}",
+                ),
+                "request": (run.request or "Full systematic read").strip(),
+                "protocol": run.protocol or "",
+                "agent": run.agent_label,
+                "status": run.status,
+                "statusLabel": label,
+                "tone": tone,
+                "needsApproval": needs_approval,
+                "startedAt": run.started_at.isoformat() if run.started_at else "",
+            })
+
+        # This page is the app's start screen, so a broken providers, protocols
+        # or permissions file must degrade to an empty section, never a 500.
+        try:
+            providers = _do_providers()
+        except Exception:  # pragma: no cover - defensive for a first launch
+            providers = {"providers": [], "external_transmission": False}
+        try:
+            protocols = _do_list_protocols()["protocols"]
+        except Exception:  # pragma: no cover - defensive for a first launch
+            protocols = []
+        try:
+            permissions = _do_permission_map()
+        except Exception:  # pragma: no cover - defensive for a first launch
+            permissions = {"rows": [], "errors": ["the permissions file could not be read"]}
+        perm_rows = permissions.get("rows") or []
+        ask_count = sum(1 for row in perm_rows if row.get("permission") == "ask")
+        deny_count = sum(1 for row in perm_rows if row.get("permission") == "deny")
+        perm_errors = [str(line) for line in (permissions.get("errors") or [])]
+        if perm_errors:
+            approval_label, approval_tone = "Permissions file needs attention", "alert"
+        elif deny_count and ask_count:
+            approval_label, approval_tone = f"{ask_count} ask, {deny_count} deny", "alert"
+        elif deny_count:
+            approval_label, approval_tone = (
+                f"{deny_count} toolset{'s' if deny_count != 1 else ''} denied",
+                "alert",
+            )
+        elif ask_count:
+            approval_label, approval_tone = (
+                f"Ask on {ask_count} toolset{'s' if ask_count != 1 else ''}",
+                "",
+            )
+        else:
+            approval_label, approval_tone = "Allow all tools", ""
+
+        provider_ready = any(
+            provider.get("models")
+            and (
+                provider.get("local")
+                or (providers.get("external_transmission") and provider.get("key_configured"))
+            )
+            for provider in providers.get("providers", [])
+        )
+        steps = [
+            {"id": "study", "label": "Add a study", "href": "/worklist", "done": bool(studies)},
+            {
+                "id": "provider",
+                "label": "Model endpoint ready",
+                "href": "/settings",
+                "done": provider_ready,
+            },
+            {"id": "run", "label": "Start a read", "href": "/agent-runs?new=1", "done": bool(runs)},
+        ]
+        done_count = sum(1 for step in steps if step["done"])
+        guide = {
+            "percent": round(100 * done_count / len(steps)),
+            "done": done_count,
+            "total": len(steps),
+            "steps": steps,
+            "cheer": "Great start!" if done_count else "Start here",
+        }
+
+        data = {
+            "studies": studies,
+            "runs": runs,
+            "providers": providers,
+            "protocols": protocols,
+            "permissions": {
+                "rows": perm_rows,
+                "errors": perm_errors,
+                "path": permissions.get("path", ""),
+                "ask": ask_count,
+                "deny": deny_count,
+            },
+            "approval": {"label": approval_label, "tone": approval_tone},
+            "guide": guide,
+            "demoCount": len(_demo_cases(current)),
+            "defaultReviewer": "dr.local",
+        }
+        grouped: dict[str, list[dict]] = {}
+        for study in studies:
+            grouped.setdefault(study["modality"] or "Other", []).append(study)
+        study_groups = [
+            {"name": name, "studies": items}
+            for name, items in sorted(grouped.items(), key=lambda item: (-len(item[1]), item[0]))
+        ]
+        return data, study_groups
+
+    @app.get("/assistant", response_class=HTMLResponse, dependencies=console)
+    def assistant_home_page(request: Request) -> HTMLResponse:
+        assistant, study_groups = _assistant_home_data()
+        return templates.TemplateResponse(
+            request,
+            "assistant_home.html",
+            {"assistant": assistant, "study_groups": study_groups},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/", response_class=HTMLResponse, dependencies=console)
+    def assistant_root_page(request: Request) -> HTMLResponse:
+        return assistant_home_page(request)
+
+    @app.get("/studies", response_class=HTMLResponse, dependencies=console)
     def index(request: Request) -> HTMLResponse:
         current = settings()
         studies = state["store"].list_studies(limit=50)

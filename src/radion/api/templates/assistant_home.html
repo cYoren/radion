@@ -1,0 +1,633 @@
+{% macro icon(name, size=16) -%}
+<svg aria-hidden="true" width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+{%- if name == 'search' -%}<circle cx="11" cy="11" r="7"/><path d="m20 20-3.4-3.4"/>
+{%- elif name == 'plus' -%}<path d="M12 5v14M5 12h14"/>
+{%- elif name == 'x' -%}<path d="M18 6 6 18M6 6l12 12"/>
+{%- elif name == 'minus' -%}<path d="M5 12h14"/>
+{%- elif name == 'square' -%}<rect x="5.5" y="5.5" width="13" height="13" rx="1.5"/>
+{%- elif name == 'check' -%}<path d="M20 6 9 17l-5-5"/>
+{%- elif name == 'chevron-down' -%}<path d="m6 9 6 6 6-6"/>
+{%- elif name == 'chevron-up' -%}<path d="m18 15-6-6-6 6"/>
+{%- elif name == 'chevron-right' -%}<path d="m9 6 6 6-6 6"/>
+{%- elif name == 'arrow-up' -%}<path d="M12 19V5M5 12l7-7 7 7"/>
+{%- elif name == 'arrow-right' -%}<path d="M5 12h14M13 6l6 6-6 6"/>
+{%- elif name == 'panel-left' -%}<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 10l-3 2 3 2"/>
+{%- elif name == 'panel-right' -%}<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M9 10l3 2-3 2"/>
+{%- elif name == 'pen' -%}<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+{%- elif name == 'folder' -%}<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+{%- elif name == 'plug' -%}<path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v5"/>
+{%- elif name == 'sliders' -%}<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>
+{%- elif name == 'file-text' -%}<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>
+{%- elif name == 'clipboard' -%}<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6"/>
+{%- elif name == 'list' -%}<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>
+{%- elif name == 'message' -%}<path d="M21 11.5a8 8 0 0 1-8.5 8H4l2.4-4.2A8.5 8.5 0 1 1 21 11.5Z"/>
+{%- elif name == 'chart' -%}<path d="M4 19V11M10 19V5M16 19v-8M3 19h18"/>
+{%- elif name == 'shield' -%}<path d="M12 3 5 6v6c0 4 3 7 7 8 4-1 7-4 7-8V6Z"/><path d="m9 12 2 2 4-4"/>
+{%- elif name == 'sparkles' -%}<path d="M12 3l1.7 5 4.8 1.5-4.8 1.5L12 16l-1.7-5L5.5 9.5 10.3 8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>
+{%- elif name == 'globe' -%}<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>
+{%- elif name == 'sun' -%}<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+{%- elif name == 'cpu' -%}<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>
+{%- elif name == 'database' -%}<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>
+{%- elif name == 'external' -%}<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>
+{%- elif name == 'terminal' -%}<path d="m5 7 5 5-5 5M12 17h7"/>
+{%- elif name == 'alert' -%}<path d="M12 4 3 20h18Z"/><path d="M12 10v4M12 17h.01"/>
+{%- endif -%}
+</svg>
+{%- endmacro %}
+
+{% macro brand_logo() -%}
+<svg viewBox="0 0 512 512" width="20" height="20" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#0b0d10"/><circle cx="256" cy="256" r="138" stroke="#56a8ff" stroke-width="26" fill="none"/><path d="M256 60v58M256 394v58M60 256h58M394 256h58" stroke="#56a8ff" stroke-width="24" stroke-linecap="round"/><path d="M154 154l42 42M316 316l42 42M358 154l-42 42M196 316l-42 42" stroke="#e8edf0" stroke-width="13" stroke-linecap="round" opacity=".85"/><circle cx="256" cy="256" r="38" fill="#56a8ff"/><circle cx="256" cy="256" r="13" fill="#0b0d10"/></svg>
+{%- endmacro %}
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radion: Assistant</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%230b0d10%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2217%22%20fill%3D%22none%22%20stroke%3D%22%2356a8ff%22%20stroke-width%3D%224%22%2F%3E%3Cpath%20d%3D%22M32%208v8M32%2048v8M8%2032h8M48%2032h8%22%20stroke%3D%22%2356a8ff%22%20stroke-width%3D%224%22%20stroke-linecap%3D%22round%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%225%22%20fill%3D%22%2356a8ff%22%2F%3E%3C%2Fsvg%3E">
+<script>
+try {
+  var savedTheme = localStorage.getItem("radion_theme");
+  if (savedTheme === "light" || savedTheme === "dark") {
+    document.documentElement.setAttribute("data-theme", savedTheme);
+  }
+} catch (e) {}
+</script>
+<style>
+{% include "assistant_ui.css" %}
+{% include "assistant_home.css" %}
+</style>
+</head>
+<body class="assistant-body">
+<a class="skip-link" href="#content">Skip to content</a>
+<div class="ui-as ui-as-app" id="as-app" data-panel="closed" style="--side-w: 272px; --panel-w: 360px;">
+
+  <button type="button" class="ui-as-icon-btn ui-as-side-open" id="as-side-open" aria-label="Open sidebar" title="Open sidebar">{{ icon('panel-left', 16) }}</button>
+  <div class="ui-as-scrim" id="as-scrim" aria-hidden="true"></div>
+
+  <aside class="ui-as-side" aria-label="Radion sidebar">
+    <header class="ui-as-side__head">
+      <span class="ui-as-anchor ui-as-ws-menu">
+        <button type="button" class="ui-as-side__workspace" id="as-ws-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="as-ws-menu">
+          <span class="ui-as-side__logo" aria-hidden="true">{{ brand_logo() }}</span>
+          <span class="ui-as-side__name" title="radion">radion</span>
+          {{ icon('chevron-down', 14) }}
+        </button>
+        <div class="ui-as-menu" id="as-ws-menu" role="menu" aria-labelledby="as-ws-btn" hidden>
+          <span class="ui-as-menu__title">radion</span>
+          <div class="ui-as-menu__list">
+            <a class="ui-as-menu__item" role="menuitem" href="/assistant" aria-current="page">{{ icon('sparkles', 15) }}<span class="ui-as-menu__text">Reading room</span><span class="as-check">{{ icon('check', 15) }}</span></a>
+            <a class="ui-as-menu__item" role="menuitem" href="/worklist">{{ icon('list', 15) }}<span class="ui-as-menu__text">Worklist</span></a>
+            <a class="ui-as-menu__item" role="menuitem" href="/agent-runs">{{ icon('message', 15) }}<span class="ui-as-menu__text">Agent runs</span></a>
+            <a class="ui-as-menu__item" role="menuitem" href="/studies">{{ icon('database', 15) }}<span class="ui-as-menu__text">Studies dashboard</span></a>
+            <span class="ui-as-menu__sep" role="separator"></span>
+            <a class="ui-as-menu__item" role="menuitem" href="/settings">{{ icon('sliders', 15) }}<span class="ui-as-menu__text">Settings</span></a>
+            <a class="ui-as-menu__item" role="menuitem" href="/scorecard">{{ icon('chart', 15) }}<span class="ui-as-menu__text">Scorecard</span></a>
+          </div>
+        </div>
+      </span>
+      <span class="ui-as-side__tools">
+        <button type="button" class="ui-as-icon-btn" id="as-collapse-btn" aria-label="Collapse sidebar" aria-pressed="false" title="Collapse sidebar">{{ icon('panel-left', 16) }}</button>
+        <span class="window-controls" aria-label="Window controls">
+          <button type="button" class="window-btn" id="win-min" aria-label="Minimize" title="Minimize">{{ icon('minus', 13) }}</button>
+          <button type="button" class="window-btn" id="win-max" aria-label="Maximize" title="Maximize">{{ icon('square', 11) }}</button>
+          <button type="button" class="window-btn window-btn--close" id="win-close" aria-label="Close" title="Close">{{ icon('x', 13) }}</button>
+        </span>
+      </span>
+    </header>
+
+    <button type="button" class="ui-as-side__search" id="as-search-btn" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" title="Search Radion">
+      {{ icon('search', 15) }}
+      <span>Search…</span>
+      <kbd id="as-search-kbd">Ctrl K</kbd>
+    </button>
+
+    <nav class="ui-as-side__nav" aria-label="Main menu">
+      <div class="ui-as-side__group">
+        <button type="button" class="ui-as-side__item" id="as-new-chat" aria-current="page">
+          {{ icon('pen', 15) }}
+          <span class="ui-as-side__text" title="New chat">New chat</span>
+        </button>
+        <a class="ui-as-side__item" href="/worklist">
+          {{ icon('folder', 15) }}
+          <span class="ui-as-side__text" title="Worklist">Worklist</span>
+        </a>
+        <a class="ui-as-side__item" href="/settings">
+          {{ icon('plug', 15) }}
+          <span class="ui-as-side__text" title="Integrations">Integrations</span>
+        </a>
+      </div>
+
+      {% if assistant.runs %}
+      <div class="ui-as-side__group ui-as-chats" role="group" aria-label="Recent runs">
+        <span class="ui-as-side__label">Runs</span>
+        {% for run in assistant.runs[:6] %}
+        <div class="ui-as-chat-row">
+          <a class="ui-as-side__item ui-as-chat-row__link" href="/agent-runs?run_id={{ run.id }}" title="{{ run.request }}">
+            <span class="ui-as-side__text">{{ run.request }}</span>
+            {% if run.needsApproval or run.status == "open" or run.status == "error" %}
+            <span class="ui-as-chat-row__dot" data-tone="{{ run.tone }}" role="img" aria-label="{{ run.statusLabel }}"></span>
+            {% endif %}
+          </a>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if assistant.studies %}
+      <div class="ui-as-side__group ui-as-chat-folders" role="group" aria-label="Studies">
+        <span class="ui-as-side__label">Studies</span>
+        {% for group in study_groups %}
+        <div class="ui-as-chat-folder-row">
+          <button type="button" class="ui-as-side__item ui-as-chat-folder" aria-expanded="{{ 'true' if loop.first else 'false' }}" title="{{ group.name }}">
+            {{ icon('folder', 15) }}
+            <span class="ui-as-side__text">{{ group.name }}</span>
+            <span class="ui-as-side__count">{{ group.studies|length }}</span>
+            <span class="ui-as-chat-folder__arrow" aria-hidden="true">{{ icon('chevron-right', 14) }}</span>
+          </button>
+        </div>
+        <div class="ui-as-chat-folder__chats"{% if not loop.first %} hidden{% endif %}>
+          {% for study in group.studies %}
+          <div class="ui-as-chat-row" data-indent="true">
+            <button type="button" class="ui-as-side__item ui-as-chat-row__link" data-select-study="{{ study.uid }}" data-selected="false" title="{{ study.label }}">
+              <span class="ui-as-side__text">{{ study.label }}</span>
+              {% if study.failedTools %}
+              <span class="ui-as-chat-row__dot" data-tone="warn" role="img" aria-label="Some tools failed"></span>
+              {% endif %}
+            </button>
+          </div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="ui-as-side__group">
+        <span class="ui-as-side__label">Studies</span>
+        <p class="ui-as-aside-message">No studies yet. <a href="/worklist">Add one in the Worklist</a>.</p>
+      </div>
+      {% endif %}
+    </nav>
+
+    <div class="ui-as-side__foot">
+      <div class="ui-as-news" data-count="1" id="as-news">
+        <div class="ui-as-news__card">
+          <div class="ui-as-news__top">
+            <span class="ui-as-news__kicker">Radion reading room</span>
+            <button type="button" class="ui-as-news__close" id="as-news-close" aria-label="Dismiss">{{ icon('x', 13) }}</button>
+          </div>
+          <b class="ui-as-news__title">Start a read from here</b>
+          <a class="ui-as-news__more" href="/worklist">Open Worklist {{ icon('arrow-right', 14) }}</a>
+        </div>
+      </div>
+
+      <div class="ui-as-guide-slot">
+        <div class="ui-as-guide" id="as-guide" data-state="closed">
+          <div class="ui-as-guide__inner">
+            <button type="button" class="ui-as-steps ui-as-guide__content" id="as-guide-btn" aria-expanded="false" aria-controls="as-guide-steps">
+              <span class="ui-as-steps__title">Getting started {{ icon('chevron-up', 14) }}</span>
+              <span class="ui-as-steps__sub">{{ assistant.guide.percent }}% done · <span class="ui-as-steps__cheer">{{ assistant.guide.cheer }}</span></span>
+              <span class="ui-as-steps__bar"><i style="width: {{ assistant.guide.percent }}%"></i></span>
+            </button>
+          </div>
+          <div class="as-guide-steps" id="as-guide-steps" hidden>
+            <b>Getting started</b>
+            {% for step in assistant.guide.steps %}
+            <a class="as-guide-step" href="{{ step.href }}" data-done="{{ 'true' if step.done else 'false' }}">
+              <span class="as-dot" data-tone="{{ 'ok' if step.done else 'off' }}"></span>
+              <span>{{ step.label }}</span>
+            </a>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+
+      <span class="ui-as-anchor ui-as-user-menu">
+        <button type="button" class="ui-as-user" id="as-user-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="as-user-menu">
+          <span class="ui-as-user__initials" id="as-user-initials">DL</span>
+          <span class="ui-as-user__name" id="as-user-name" title="dr.local">dr.local</span>
+          {{ icon('chevron-down', 14) }}
+        </button>
+        <div class="ui-as-menu" id="as-user-menu" role="menu" aria-labelledby="as-user-btn" hidden>
+          <label class="as-user-field" for="radion-reviewer-input">Reviewer
+            <input id="radion-reviewer-input" type="text" autocomplete="off" spellcheck="false" value="dr.local" placeholder="dr.local">
+          </label>
+          <span class="ui-as-menu__sep" role="separator"></span>
+          <button type="button" class="ui-as-menu__item" role="menuitem" id="as-theme-item">
+            {{ icon('sun', 15) }}<span class="ui-as-menu__text" id="as-theme-label">Switch to light theme</span>
+          </button>
+          <a class="ui-as-menu__item" role="menuitem" href="/settings">
+            {{ icon('sliders', 15) }}<span class="ui-as-menu__text">Settings</span>
+          </a>
+        </div>
+      </span>
+    </div>
+  </aside>
+
+  <main class="ui-as-main" id="content">
+    <section class="ui-as-start" data-phase="start" aria-label="Start a read">
+      <h1 class="ui-as-start__title" id="as-greeting">What are we reading?</h1>
+
+      <div class="ui-as-start__composer">
+        <div class="ui-ccc" id="as-composer">
+          <section class="ui-ccc__body" id="as-ccc-body" data-recording="false" style="--ui-ccc-lines: 2;" aria-label="Read request composer">
+            <div class="ui-ccc__write">
+              <div class="ui-ccc__field">
+                <div class="as-context" id="as-context"></div>
+                <textarea class="ui-ccc__message" id="as-request" aria-label="Read request" placeholder="Ask for a read, e.g. Full systematic read of the latest study…" rows="2" spellcheck="false"></textarea>
+              </div>
+              <div class="ui-ccc__tools">
+                <div class="ui-ccc__group">
+                  <button type="button" class="ui-ccc__icon-btn" id="as-add-btn" aria-label="Add context" aria-haspopup="menu" aria-expanded="false" aria-controls="as-add-menu" title="Add context">{{ icon('plus', 16) }}</button>
+                  <button type="button" class="ui-ccc__approval" id="as-approval-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="as-approval-menu" data-tone="{{ assistant.approval.tone }}" title="{{ assistant.approval.label }}">
+                    <span class="ui-ccc__approval-face">
+                      <span class="ui-ccc__approval-icon" aria-hidden="true">{{ icon('shield', 15) }}</span>
+                      <span class="ui-ccc__approval-text" id="as-approval-text">{{ assistant.approval.label }}</span>
+                    </span>
+                  </button>
+                </div>
+                <div class="ui-ccc__swap">
+                  <div class="ui-ccc__group ui-ccc__group--end">
+                    <button type="button" class="ui-ccc__model" id="as-model-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="as-model-menu" title="Agent and model">
+                      <span class="ui-ccc__model-face">
+                        <span class="ui-ccc__model-name" id="as-model-name">Scripted read</span>
+                      </span>
+                      <span class="ui-ccc__chevron" aria-hidden="true">{{ icon('chevron-down', 14) }}</span>
+                    </button>
+                    <button type="button" class="ui-ccc__send" id="as-send-btn" aria-label="Start run" title="Start run" disabled>{{ icon('arrow-up', 16) }}</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ui-ccc__foot" data-custom="">
+              <div class="ui-as-composer__tray">
+                <span class="ui-as-anchor">
+                  <button type="button" class="ui-as-tray-link" id="as-study-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="as-study-menu">
+                    {{ icon('folder', 16) }}
+                    <span id="as-study-label">Work in a study</span>
+                  </button>
+                  <div class="ui-as-menu" id="as-study-menu" role="menu" aria-labelledby="as-study-btn" hidden>
+                    <span class="ui-as-menu__title">Recent studies</span>
+                    {% if assistant.studies %}
+                    <div class="ui-as-menu__list">
+                      {% for study in assistant.studies[:8] %}
+                      <button type="button" class="ui-as-menu__item" role="menuitemradio" aria-checked="false" data-study-option="{{ study.uid }}">
+                        {{ icon('file-text', 15) }}
+                        <span class="ui-as-menu__label">
+                          <span class="ui-as-menu__text">{{ study.label }}</span>
+                          <small>{{ study.modality or 'Unknown modality' }}{% if study.date %} · {{ study.date }}{% endif %} · …{{ study.uid[-8:] }}</small>
+                        </span>
+                        <span class="as-check" aria-hidden="true">{{ icon('check', 15) }}</span>
+                      </button>
+                      {% endfor %}
+                      {% if assistant.studies|length > 8 %}
+                      <a class="ui-as-menu__item" role="menuitem" href="/worklist">
+                        {{ icon('list', 15) }}<span class="ui-as-menu__text">All studies in Worklist</span>
+                      </a>
+                      {% endif %}
+                    </div>
+                    {% else %}
+                    <span class="ui-as-menu__empty">No studies yet.</span>
+                    <a class="ui-as-menu__item" role="menuitem" href="/worklist">
+                      {{ icon('folder', 15) }}<span class="ui-as-menu__text">Open Worklist</span>
+                    </a>
+                    {% endif %}
+                  </div>
+                </span>
+
+                <span class="ui-as-anchor ui-as-anchor--apps">
+                  <button type="button" class="ui-as-tray-link ui-as-tray-link--apps" id="as-apps-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="as-apps-menu">
+                    Connect apps
+                    <span class="ui-as-apps" aria-hidden="true">
+                      {% set ready = namespace(count=0) %}
+                      {% for provider in assistant.providers.providers %}
+                        {% if provider.models and (provider.local or (assistant.providers.external_transmission and provider.key_configured)) %}
+                          {% set ready.count = ready.count + 1 %}
+                        {% endif %}
+                      {% endfor %}
+                      <span class="as-apps-badge" data-tone="{{ 'on' if ready.count else 'off' }}">{{ ready.count }}</span>
+                    </span>
+                  </button>
+                  <div class="ui-as-menu" id="as-apps-menu" role="menu" aria-labelledby="as-apps-btn" hidden>
+                    <span class="ui-as-menu__title">Model providers</span>
+                    {% for provider in assistant.providers.providers %}
+                    {% set usable = provider.local or (assistant.providers.external_transmission and provider.key_configured) %}
+                    <a class="ui-as-menu__item" role="menuitem" href="/settings" data-rich="true">
+                      <span class="as-dot" data-tone="{{ 'ok' if (usable and provider.models) else 'off' }}"></span>
+                      <span class="ui-as-menu__label">
+                        <span class="ui-as-menu__text">{{ provider.label }}</span>
+                        <small>{% if not provider.models %}No models listed{% elif provider.local %}Local endpoint{% elif not assistant.providers.external_transmission %}Remote · transmission off{% elif not provider.key_configured %}Remote · add an API key{% else %}Remote · key configured{% endif %}</small>
+                      </span>
+                    </a>
+                    {% endfor %}
+                    <span class="ui-as-menu__sep" role="separator"></span>
+                    <a class="ui-as-menu__item" role="menuitem" href="/settings">
+                      {{ icon('sliders', 15) }}<span class="ui-as-menu__text">Provider settings</span>
+                    </a>
+                  </div>
+                </span>
+              </div>
+            </div>
+
+            <div class="ui-ccc__menu" id="as-add-menu" data-menu="add" data-open="false" data-above="true" data-up="true" role="presentation" inert>
+              <div class="ui-ccc__menu-panel" role="menu" aria-label="Add context" tabindex="-1">
+                <div class="ui-ccc__menu-section" role="group" aria-label="Context">
+                  <div class="ui-ccc__menu-title" aria-hidden="true">Context</div>
+                  <button type="button" class="ui-ccc__option" role="menuitem" data-add-action="study">
+                    <span class="ui-ccc__option-logo">{{ icon('folder', 16) }}</span>
+                    <span class="ui-ccc__option-text">
+                      <span class="ui-ccc__option-name">Work in a study</span>
+                      <span class="ui-ccc__option-desc">Choose which study this read works on</span>
+                    </span>
+                  </button>
+                  <button type="button" class="ui-ccc__option" role="menuitem" data-add-action="protocol">
+                    <span class="ui-ccc__option-logo">{{ icon('clipboard', 16) }}</span>
+                    <span class="ui-ccc__option-text">
+                      <span class="ui-ccc__option-name">Read protocol</span>
+                      <span class="ui-ccc__option-desc">Pick a method the run is judged against</span>
+                    </span>
+                  </button>
+                  <button type="button" class="ui-ccc__option" role="menuitem" data-add-action="model">
+                    <span class="ui-ccc__option-logo">{{ icon('cpu', 16) }}</span>
+                    <span class="ui-ccc__option-text">
+                      <span class="ui-ccc__option-name">Agent and model</span>
+                      <span class="ui-ccc__option-desc">Scripted baseline or a configured provider</span>
+                    </span>
+                  </button>
+                  <button type="button" class="ui-ccc__option" role="menuitem" data-add-action="permissions">
+                    <span class="ui-ccc__option-logo">{{ icon('shield', 16) }}</span>
+                    <span class="ui-ccc__option-text">
+                      <span class="ui-ccc__option-name">Tool permissions</span>
+                      <span class="ui-ccc__option-desc">See what the agent may run without asking</span>
+                    </span>
+                  </button>
+                </div>
+                <div class="ui-ccc__menu-section" role="group" aria-label="Go to">
+                  <div class="ui-ccc__menu-title" aria-hidden="true">Go to</div>
+                  <a class="ui-ccc__option" role="menuitem" href="/agent-runs?new=1">
+                    <span class="ui-ccc__option-logo">{{ icon('message', 16) }}</span>
+                    <span class="ui-ccc__option-text"><span class="ui-ccc__option-name">Agent runs</span></span>
+                  </a>
+                  <a class="ui-ccc__option" role="menuitem" href="/worklist">
+                    <span class="ui-ccc__option-logo">{{ icon('list', 16) }}</span>
+                    <span class="ui-ccc__option-text"><span class="ui-ccc__option-name">Worklist</span></span>
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <div class="ui-ccc__menu" id="as-model-menu" data-menu="model" data-open="false" data-above="true" data-up="true" role="presentation" inert>
+              <div class="ui-ccc__menu-panel" role="listbox" aria-label="Agent and model" tabindex="-1">
+                <div class="ui-ccc__menu-section" role="group" aria-label="Baseline">
+                  <div class="ui-ccc__menu-title" aria-hidden="true">Baseline</div>
+                  <button type="button" class="ui-ccc__option" role="option" data-agent="scripted" data-label="Scripted read" aria-selected="true" data-checked>
+                    <span class="ui-ccc__option-logo">{{ icon('terminal', 16) }}</span>
+                    <span class="ui-ccc__option-text">
+                      <span class="ui-ccc__option-name">Scripted read</span>
+                      <span class="ui-ccc__option-desc">Offline deterministic baseline, no provider</span>
+                    </span>
+                    <span class="ui-ccc__option-check">{{ icon('check', 16) }}</span>
+                  </button>
+                </div>
+                {% set model_state = namespace(any=false) %}
+                <div class="ui-ccc__menu-section" role="group" aria-label="Model providers">
+                  <div class="ui-ccc__menu-title" aria-hidden="true">Model providers</div>
+                  {% for provider in assistant.providers.providers %}
+                    {% set needs_key = (not provider.local) and (not provider.key_configured) %}
+                    {% set remote_blocked = (not provider.local) and (not assistant.providers.external_transmission) %}
+                    {% for model in provider.models %}
+                      {% set model_state.any = true %}
+                      {% set enabled = not (needs_key or remote_blocked) %}
+                      <button type="button" class="ui-ccc__option" role="option" data-agent="runner" data-provider="{{ provider.id }}" data-model="{{ model }}" data-label="{{ model }}" aria-selected="false"{% if not enabled %} disabled aria-disabled="true"{% endif %}>
+                        <span class="ui-ccc__option-logo"><span class="as-dot" data-tone="{{ 'ok' if enabled else 'off' }}"></span></span>
+                        <span class="ui-ccc__option-text">
+                          <span class="ui-ccc__option-name" title="{{ model }}">{{ model }}</span>
+                          <span class="ui-ccc__option-desc">{% if remote_blocked %}{{ provider.label }} · remote transmission is off{% elif needs_key %}{{ provider.label }} · add an API key in Settings{% else %}{{ provider.label }} · {{ 'local' if provider.local else 'remote' }}{% endif %}</span>
+                        </span>
+                        <span class="ui-ccc__option-check">{{ icon('check', 16) }}</span>
+                      </button>
+                    {% endfor %}
+                  {% endfor %}
+                  {% if not model_state.any %}
+                  <div class="as-menu-note">No provider models yet. <a href="/settings">Add one in Settings</a>.</div>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+
+            <div class="ui-ccc__menu" id="as-protocol-menu" data-menu="protocol" data-open="false" data-above="true" data-up="true" role="presentation" inert>
+              <div class="ui-ccc__menu-panel" role="listbox" aria-label="Read protocol" tabindex="-1">
+                <div class="ui-ccc__menu-section" role="group" aria-label="Read protocol">
+                  <div class="ui-ccc__menu-title" aria-hidden="true">Read protocol</div>
+                  <button type="button" class="ui-ccc__option" role="option" data-protocol-option="" aria-selected="true" data-checked>
+                    <span class="ui-ccc__option-logo">{{ icon('sparkles', 16) }}</span>
+                    <span class="ui-ccc__option-text">
+                      <span class="ui-ccc__option-name">Agent default</span>
+                      <span class="ui-ccc__option-desc">Let the agent follow its default method</span>
+                    </span>
+                    <span class="ui-ccc__option-check">{{ icon('check', 16) }}</span>
+                  </button>
+                  {% for protocol in assistant.protocols %}
+                  <button type="button" class="ui-ccc__option" role="option" data-protocol-option="{{ protocol.name }}" aria-selected="false"{% if not protocol.usable %} disabled aria-disabled="true"{% endif %}>
+                    <span class="ui-ccc__option-logo">{{ icon('file-text', 16) }}</span>
+                    <span class="ui-ccc__option-text">
+                      <span class="ui-ccc__option-name" title="{{ protocol.name }}">{{ protocol.name }}</span>
+                      <span class="ui-ccc__option-desc">{% if protocol.error %}{{ protocol.error }}{% else %}{{ protocol.description or 'No description' }}{% if protocol.overrides %} · site override{% endif %}{% endif %}</span>
+                    </span>
+                    <span class="ui-ccc__option-check">{{ icon('check', 16) }}</span>
+                  </button>
+                  {% endfor %}
+                </div>
+              </div>
+            </div>
+
+            <div class="ui-ccc__menu" id="as-approval-menu" data-menu="approval" data-open="false" data-above="true" data-up="true" role="presentation" inert>
+              <div class="ui-ccc__menu-panel" role="dialog" aria-label="Tool permissions" tabindex="-1">
+                <div class="ui-ccc__menu-head">
+                  <span>Tool permissions · {{ assistant.approval.label }}</span>
+                  <a class="ui-ccc__menu-link" href="/settings">Settings</a>
+                </div>
+                <div class="ui-ccc__menu-section" role="group" aria-label="Toolsets">
+                  {% for row in assistant.permissions.rows %}
+                  <div class="as-info-row">
+                    <span class="as-dot" data-tone="{{ 'ok' if row.permission == 'allow' else ('warn' if row.permission == 'ask' else 'bad') }}"></span>
+                    <div>
+                      <b>{{ row.name }}</b> {{ row.permission }}{% if not row.listed %} (default){% endif %}
+                      <small>{{ row.tools|length }} tools</small>
+                    </div>
+                  </div>
+                  {% endfor %}
+                </div>
+                {% if assistant.permissions.errors %}
+                <div class="as-menu-note as-perm-error">{{ assistant.permissions.errors|join('; ') }}</div>
+                {% endif %}
+                <div class="as-menu-note">Read from permissions.yaml on this machine. Toolsets set to ask pause a run until you approve the call.</div>
+              </div>
+            </div>
+          </section>
+          <p class="ui-ccc__sr-only" id="as-sr-status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <p class="as-composer-status" id="as-composer-status" role="status" aria-live="polite"></p>
+
+      <div class="ui-as-chips">
+        <div class="ui-as-chips__row">
+          <button type="button" class="ui-as-chip" data-n="0" data-chip="search" title="Search studies and runs">{{ icon('search', 15) }}<span>Search studies</span></button>
+          <button type="button" class="ui-as-chip" data-n="1" data-chip="read" title="Start a full systematic read">{{ icon('sparkles', 15) }}<span>Start a read</span></button>
+          <a class="ui-as-chip" data-n="2" href="/agent-runs" title="Open agent runs">{{ icon('message', 15) }}<span>Agent runs</span></a>
+        </div>
+        <div class="ui-as-chips__row">
+          <a class="ui-as-chip" data-n="3" href="/worklist" title="Open Worklist">{{ icon('folder', 15) }}<span>Worklist</span></a>
+          <button type="button" class="ui-as-chip" data-n="4" data-chip="protocol" title="Choose a read protocol">{{ icon('clipboard', 15) }}<span>Read protocol</span></button>
+          <a class="ui-as-chip" data-n="5" href="/scorecard" title="Open Scorecard">{{ icon('chart', 15) }}<span>Scorecard</span></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <button type="button" class="ui-as-icon-btn ui-as-panel-open" id="as-panel-open" aria-label="Open workspace" title="Open workspace">{{ icon('panel-right', 16) }}</button>
+
+  <aside class="ui-as-panel" data-ws="true" aria-label="Workspace">
+    <header class="ui-as-panel__head">
+      <div class="ui-asw-bar">
+        <div class="ui-asw-ptabs" role="tablist" aria-label="Workspace tabs" id="as-ptabs">
+          <span class="ui-asw-ptab-wrap" data-tab="tools" data-on="true">
+            <button type="button" class="ui-asw-ptab" id="as-tab-tools" role="tab" aria-selected="true" aria-controls="as-pane-tools" data-tab="tools" title="Tools" tabindex="0">
+              {{ icon('globe', 15) }}<span class="ui-asw-ptab__name">Tools</span>
+            </button>
+            <button type="button" class="ui-asw-ptab__close" data-close-tab="tools" aria-label="Close Tools tab" tabindex="-1">{{ icon('x', 11) }}</button>
+          </span>
+          <span class="ui-asw-ptab-wrap" data-tab="study">
+            <button type="button" class="ui-asw-ptab" id="as-tab-study" role="tab" aria-selected="false" aria-controls="as-pane-study" data-tab="study" title="Study" tabindex="-1">
+              {{ icon('clipboard', 15) }}<span class="ui-asw-ptab__name">Study</span>
+            </button>
+            <button type="button" class="ui-asw-ptab__close" data-close-tab="study" aria-label="Close Study tab" tabindex="-1">{{ icon('x', 11) }}</button>
+          </span>
+        </div>
+        <button type="button" class="ui-asw-ptab-new" id="as-tab-new" aria-label="Reopen closed tab" title="Reopen closed tab" hidden>{{ icon('plus', 15) }}</button>
+      </div>
+      <button type="button" class="ui-as-icon-btn" id="as-panel-close" aria-label="Close workspace" title="Close workspace">{{ icon('x', 16) }}</button>
+    </header>
+
+    <div class="ui-as-panel__body">
+      <div class="ui-asw-pane" id="as-pane-tools" data-pane="tools" role="tabpanel" aria-labelledby="as-tab-tools">
+        <div class="ui-asw">
+          <label class="ui-asw__address">
+            {{ icon('search', 15) }}
+            <input id="as-panel-search" type="text" aria-label="Filter tools and studies" placeholder="Filter tools and studies" autocomplete="off">
+          </label>
+
+          <section class="ui-asw__section" aria-label="Tools" data-filter-section>
+            <h3 class="ui-asw__label">Tools</h3>
+            <div class="ui-asw__list">
+              <div class="ui-asw__row" data-filter-text="worklist studies queue">
+                <a class="ui-asw__open" href="/worklist">
+                  <span class="ui-asw__tile">{{ icon('list', 15) }}</span>
+                  <span class="ui-asw__name" title="Worklist">Worklist</span>
+                  <span class="ui-asw__kbd">Studies</span>
+                </a>
+              </div>
+              <div class="ui-asw__row" data-filter-text="agent runs start new run approvals">
+                <a class="ui-asw__open" href="/agent-runs?new=1">
+                  <span class="ui-asw__tile">{{ icon('message', 15) }}</span>
+                  <span class="ui-asw__name" title="Agent runs">Agent runs</span>
+                  <span class="ui-asw__kbd">New run</span>
+                </a>
+              </div>
+              <div class="ui-asw__row" data-filter-text="studies dashboard tools overview">
+                <a class="ui-asw__open" href="/studies">
+                  <span class="ui-asw__tile">{{ icon('database', 15) }}</span>
+                  <span class="ui-asw__name" title="Studies dashboard">Studies dashboard</span>
+                  <span class="ui-asw__kbd">Overview</span>
+                </a>
+              </div>
+              <div class="ui-asw__row" data-filter-text="settings providers permissions integration">
+                <a class="ui-asw__open" href="/settings">
+                  <span class="ui-asw__tile">{{ icon('sliders', 15) }}</span>
+                  <span class="ui-asw__name" title="Settings">Settings</span>
+                  <span class="ui-asw__kbd">Config</span>
+                </a>
+              </div>
+              <div class="ui-asw__row" data-filter-text="scorecard benchmark compare review">
+                <a class="ui-asw__open" href="/scorecard">
+                  <span class="ui-asw__tile">{{ icon('chart', 15) }}</span>
+                  <span class="ui-asw__name" title="Scorecard">Scorecard</span>
+                  <span class="ui-asw__kbd">Review</span>
+                </a>
+              </div>
+              <p class="ui-asw__empty" hidden>No tools match.</p>
+            </div>
+          </section>
+
+          <section class="ui-asw__section" aria-label="Suggested studies" data-filter-section>
+            <h3 class="ui-asw__label">Suggested</h3>
+            <div class="ui-asw__list">
+              {% for study in assistant.studies[:5] %}
+              <button type="button" class="ui-asw__row ui-asw__open ui-asw__source" data-select-study="{{ study.uid }}" data-selected="false" data-filter-text="{{ study.label }} {{ study.modality }} {{ study.region }} {{ study.uid }}">
+                <span class="ui-asw__tile ui-asw__tile--mark" aria-hidden="true">{{ study.letter }}</span>
+                <span class="ui-asw__text">
+                  <span class="ui-asw__name" title="{{ study.label }}">{{ study.label }}</span>
+                  <span class="ui-asw__meta">{{ study.modality or 'Unknown modality' }}{% if study.region %} · {{ study.region }}{% endif %}{% if study.date %} · {{ study.date }}{% endif %} · …{{ study.uid[-8:] }}</span>
+                </span>
+                <span class="ui-asw__go" aria-hidden="true">{{ icon('arrow-right', 14) }}</span>
+              </button>
+              {% else %}
+              <p class="as-ws-empty">No studies yet. <a href="/worklist">Add one in the Worklist</a>.</p>
+              {% endfor %}
+              <p class="ui-asw__empty" hidden>No studies match.</p>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div class="ui-asw-pane" id="as-pane-study" data-pane="study" role="tabpanel" aria-labelledby="as-tab-study" hidden>
+        <div class="ui-asw">
+          <div id="as-study-facts"></div>
+          <section class="ui-asw__section" aria-label="Read protocols">
+            <h3 class="ui-asw__label">Read protocols</h3>
+            <div class="ui-asw__list">
+              {% for protocol in assistant.protocols %}
+              <div class="ui-asw__row">
+                <button type="button" class="ui-asw__open ui-asw__source" data-protocol-option="{{ protocol.name }}" data-selected="false"{% if not protocol.usable %} disabled aria-disabled="true"{% endif %}>
+                  <span class="ui-asw__tile ui-asw__tile--mark" aria-hidden="true">{{ (protocol.name[:1] or 'P')|upper }}</span>
+                  <span class="ui-asw__text">
+                    <span class="ui-asw__name" title="{{ protocol.name }}">{{ protocol.name }}</span>
+                    <span class="ui-asw__meta">{% if protocol.error %}{{ protocol.error }}{% else %}{{ protocol.description or 'No description' }}{% if protocol.overrides %} · site override{% endif %}{% endif %}</span>
+                  </span>
+                  <span class="ui-asw__go" aria-hidden="true">{{ icon('check', 15) }}</span>
+                </button>
+              </div>
+              {% else %}
+              <p class="as-ws-empty">No read protocols found.</p>
+              {% endfor %}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="ui-as-cmd" id="as-cmd" role="dialog" aria-modal="true" aria-labelledby="as-cmd-label" hidden>
+    <div class="as-cmd-panel">
+      <div class="as-cmd-search">
+        {{ icon('search', 16) }}
+        <label class="sr-only" id="as-cmd-label" for="as-cmd-input">Search studies, runs, and pages</label>
+        <input id="as-cmd-input" type="text" placeholder="Search studies, runs, and pages" autocomplete="off" spellcheck="false" aria-controls="as-cmd-list">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="as-cmd-list" id="as-cmd-list" role="listbox" aria-label="Results"></div>
+    </div>
+  </div>
+
+  <div class="as-toasts" id="as-toasts" role="status" aria-live="polite"></div>
+</div>
+
+<script>
+window.RADION_ASSISTANT = {{ assistant|tojson }};
+</script>
+<script>
+{% include "assistant_home.js" %}
+</script>
+</body>
+</html>

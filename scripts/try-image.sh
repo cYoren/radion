@@ -64,6 +64,7 @@ study_uid="$(docker compose exec -T db psql -U radion -d radion -tAc \
 cat <<EOF
 
   Study      http://localhost:${GATEWAY_PORT}/studies/${study_uid}
+  Assistant  http://localhost:${GATEWAY_PORT}
   Worklist   http://localhost:${GATEWAY_PORT}/worklist
 
 

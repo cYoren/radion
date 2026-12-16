@@ -7,12 +7,12 @@ One process does everything a radiologist needs on one machine:
 2. creates the database and the schema the first time (``init-db``);
 3. serves the console and the reading room on another free loopback port,
    with the analysis worker on a thread (``serve --with-worker``);
-4. opens the worklist in the browser;
+4. opens the assistant in the browser;
 5. on exit - Ctrl+C, a stop request, the dialog's "Stop radion" - stops the
    server, lets a job in flight finish, then stops PostgreSQL.
 
 Launching it again while it runs does not start a second copy: it offers to
-open the worklist or stop radion. Nothing here needs an API key; ``/api/v1``
+open the assistant or stop radion. Nothing here needs an API key; ``/api/v1``
 answers 503 without one, by design, and the console does not use it.
 
 A failure during start-up is written to ``logs/startup-error.html`` and opened
@@ -151,8 +151,9 @@ def read_state(layout: Layout) -> dict | None:
         return None
 
 
-def worklist_url(http_port: int) -> str:
-    return f"http://127.0.0.1:{http_port}/worklist"
+def home_url(http_port: int) -> str:
+    """The screen the desktop shell and the browser open on: the assistant start page."""
+    return f"http://127.0.0.1:{http_port}/assistant"
 
 
 def answering(http_port: int, timeout: float = 2.0) -> bool:
@@ -340,16 +341,16 @@ def _open_when_up(http_port: int, browser: bool) -> None:
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if answering(http_port, timeout=1.0):
-            logger.info("radion is ready at %s", worklist_url(http_port))
+            logger.info("radion is ready at %s", home_url(http_port))
             if browser:
-                webbrowser.open(worklist_url(http_port))
+                webbrowser.open(home_url(http_port))
             return
         time.sleep(0.5)
     logger.error("the console did not answer within 120 s; see radion.log")
 
 
 def _control_dialog(layout: Layout, http_port: int, server, stopped: threading.Event, shown: list) -> None:
-    """The macOS app's only window: open the worklist, or stop radion.
+    """The macOS app's only window: open the assistant, or stop radion.
 
     macOS keeps a launched app's descendants alive only while the app process
     lives, and a plain process cannot answer the Dock's Quit, so the app *is*
@@ -359,7 +360,7 @@ def _control_dialog(layout: Layout, http_port: int, server, stopped: threading.E
     while not answering(http_port, timeout=1.0):
         if stopped.wait(0.5) or time.monotonic() > deadline:
             return
-    message = f"radion is running at {worklist_url(http_port)}\n\nExams are stored in {layout.root}"
+    message = f"radion is running at {home_url(http_port)}\n\nExams are stored in {layout.root}"
     while not stopped.is_set():
         choice = platform_desktop.ask_open_or_stop(message, started=shown.append)
         if stopped.is_set() or choice == "cancel":
@@ -368,7 +369,7 @@ def _control_dialog(layout: Layout, http_port: int, server, stopped: threading.E
             logger.info("stop chosen in the dialog")
             server.should_exit = True
             return
-        webbrowser.open(worklist_url(http_port))
+        webbrowser.open(home_url(http_port))
 
 
 def serve(layout: Layout, *, browser: bool = True, control: bool = False, supervised: bool = False) -> int:
@@ -386,7 +387,7 @@ def serve(layout: Layout, *, browser: bool = True, control: bool = False, superv
             with contextlib.suppress(OSError):
                 layout.state_file.unlink()
     if not claim_state(layout, http_port=http_port, pg_port=pg_port):
-        print("radion is starting; the worklist opens when it is ready")
+        print("radion is starting; the assistant opens when it is ready")
         return 0
     logger.info("data directory: %s", layout.root)
     try:
@@ -426,7 +427,7 @@ def serve(layout: Layout, *, browser: bool = True, control: bool = False, superv
             def announce_ready() -> None:
                 while not stopped.wait(0.05):
                     if server.started:
-                        print(worklist_url(http_port), file=sys.__stdout__, flush=True)
+                        print(home_url(http_port), file=sys.__stdout__, flush=True)
                         return
 
             threading.Thread(target=stop_on_eof, daemon=True).start()
@@ -502,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="radion desktop", description=__doc__.split("\n\n")[0])
     parser.add_argument("--stop", action="store_true", help="stop a running install and wait for it")
     parser.add_argument("--doctor", action="store_true", help="run radion doctor with the desktop settings")
-    parser.add_argument("--no-browser", action="store_true", help="do not open the worklist")
+    parser.add_argument("--no-browser", action="store_true", help="do not open the assistant")
     parser.add_argument("--supervised", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--control", action="store_true",
@@ -526,15 +527,15 @@ def main(argv: list[str] | None = None) -> int:
         print("Another Radion runtime is already using this data directory", file=sys.stderr)
         return 1
     if status == "starting":
-        print("radion is starting; the worklist opens when it is ready")
+        print("radion is starting; the assistant opens when it is ready")
         return 0
     if status == "up":
         if args.no_browser:
-            print(f"radion is already running at {worklist_url(port)}")
+            print(f"radion is already running at {home_url(port)}")
             return 0
-        choice = platform_desktop.ask_open_or_stop(f"radion is running at {worklist_url(port)}")
+        choice = platform_desktop.ask_open_or_stop(f"radion is running at {home_url(port)}")
         if choice == "open":
-            webbrowser.open(worklist_url(port))
+            webbrowser.open(home_url(port))
         elif choice == "stop":
             request_stop(layout)
         return 0

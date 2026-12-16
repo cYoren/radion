@@ -64,7 +64,7 @@ function startRuntime(): Promise<URL> {
       reject(error);
     });
     lines.on("line", (line) => {
-      if (!/^http:\/\/127\.0\.0\.1:\d+\/worklist$/.test(line)) return;
+      if (!/^http:\/\/127\.0\.0\.1:\d+\/assistant$/.test(line)) return;
       stopListening();
       resolve(new URL(line));
     });
@@ -72,7 +72,7 @@ function startRuntime(): Promise<URL> {
 }
 
 async function createWindow() {
-  const worklist = await startRuntime();
+  const home = await startRuntime();
   if (quitting) return;
   const window = new BrowserWindow({
     width: 1440,
@@ -91,21 +91,21 @@ async function createWindow() {
     },
   });
   const allowLocalNavigation = (event: Electron.Event, url: string) => {
-    if (new URL(url).origin !== worklist.origin) event.preventDefault();
+    if (new URL(url).origin !== home.origin) event.preventDefault();
   };
   window.webContents.on("will-navigate", allowLocalNavigation);
   window.webContents.on("will-redirect", allowLocalNavigation);
   // The shared Reading Room uses local preview tabs. Keep their origin and
   // sandbox constrained too, including subsequent navigations.
   window.webContents.setWindowOpenHandler(({ url }) => ({
-    action: new URL(url).origin === worklist.origin ? "allow" : "deny",
+    action: new URL(url).origin === home.origin ? "allow" : "deny",
   }));
   window.webContents.on("did-create-window", (preview) => {
     preview.webContents.on("will-navigate", allowLocalNavigation);
     preview.webContents.on("will-redirect", allowLocalNavigation);
     preview.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   });
-  await window.loadURL(worklist.href);
+  await window.loadURL(home.href);
 }
 
 ipcMain.on("window:minimize", (event) => {

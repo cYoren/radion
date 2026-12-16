@@ -125,7 +125,8 @@ sed -i "s/^RADION_API_KEY=.*/RADION_API_KEY=$(openssl rand -hex 32)/" .env
 `scripts/demo.sh` is idempotent: it starts the stack, waits for health, generates a
 synthetic chest CT with three known nodules, ingests it, analyses it, writes
 SEG/SR back to the archive, then imports public NIH ChestX-ray14 radiographs
-for viewing. It prints links to the worklist, scorecard and chest CT study.
+for viewing. It prints links to the assistant start screen, worklist, scorecard
+and chest CT study.
 The first run also pulls or builds the container images.
 
 Equivalent manual steps, if you prefer:
@@ -173,12 +174,13 @@ This test stays in the full suite and is not retried.
 
 Then open:
 
-* **http://localhost:8100/worklist** – the radiologist's home: recent studies, drag-and-drop DICOM/zip/single-image upload, one-click public demo radiographs, and NIfTI-1 import
+* **http://localhost:8100/assistant** – the start screen (also what the desktop app opens on): ask for a read, pick a study, model and tools, and follow the runs
+* **http://localhost:8100/worklist** – the reading list: recent studies, drag-and-drop DICOM/zip/single-image upload, one-click public demo radiographs, and NIfTI-1 import
 * **http://localhost:8100/studies/&lt;uid&gt;** – two-pane Reading Room: Live Reading Viewport (animated agent FOV crop locator, slice rail, zoomed loupe, click-to-measure calipers, 1-click OHIF toggle) + live SSE agent steps, finding review, and linked EN/PT reports
 * **http://localhost:8100/settings** – connect a model provider (local Ollama or a remote OpenAI-compatible endpoint) and manage remote transmission; advanced/research screens live in a collapsed section here
 * **http://localhost:8101/viewer** – standalone OHIF Viewer with images and AI segmentations stored in Orthanc
 
-Research and builder tools are deliberately tucked under **Settings → Advanced and research tools**: the benchmark scorecard, MCP Connect snippets, Agent harness lab and Agent runs supervision workspace. The Electron desktop shell opens on the Worklist, not the agent-runs workspace.
+Research and builder tools are deliberately tucked under **Settings → Advanced and research tools**: the benchmark scorecard, MCP Connect snippets, Agent harness lab and Agent runs supervision workspace. The Electron desktop shell opens on the Assistant start screen, not the agent-runs workspace.
 
 Analyse archive studies explicitly with `radion analyse --study-uid <uid>`.
 For local batches, enable the folder watcher with `RADION_INBOX_WATCH_ENABLED=true`.
@@ -269,7 +271,8 @@ radion serve --with-worker                     # http://localhost:8811
 `python tools/bundle.py --target windows-x86_64|macos-arm64|linux-x86_64` builds
 one download per OS in `dist/`. The radiologist unzips it and double-clicks
 `Radion.cmd` (Windows), `Radion.app` (macOS) or `radion` (Linux Electron app):
-the bundled Postgres starts, the Worklist opens, and dropped exams are analysed.
+the bundled Postgres starts, the Assistant start screen opens, and dropped exams
+are analysed.
 Data lives in `%LOCALAPPDATA%\radion`, `~/Library/Application Support/radion` or
 `~/.local/share/radion`. On Linux the desktop app is built into
 `dist/radion-linux-x86_64/` (Electron shell, no browser chrome or top bar) and
@@ -283,7 +286,8 @@ link is published, `docs/DESKTOP-RELEASE.md` is run on clean machines.
 a study dropped on the worklist is analysed without a second terminal:
 
 1. `radion init-db`
-2. `radion serve --with-worker`, then open <http://127.0.0.1:8811/worklist>
+2. `radion serve --with-worker`, then open <http://127.0.0.1:8811/assistant> (the
+   start screen) or <http://127.0.0.1:8811/worklist> (the drop zone)
 3. Drop a DICOM folder, `.zip`, `.dcm` or radiograph on the drop zone. The exam is
    marked `restricted` (ADR 0014), analysed in place, and the reading room opens
    with the slice, the instruments, the findings and the report.

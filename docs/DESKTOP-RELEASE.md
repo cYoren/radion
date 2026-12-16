@@ -17,8 +17,8 @@ a valid test user).
 Use `Radion-Setup-0.1.1-x64.exe` from the private handoff. Setup installs for the
 current Windows user under `%LOCALAPPDATA%\Programs\Radion`. Start Radion from the
 Start menu. Its bundled Python and PostgreSQL start automatically, and the
-Reading Room opens in Electron. **Radion → Open in browser** opens the same
-worklist in the default browser. OHIF remains a separate viewer for configured
+Assistant start screen opens in Electron. **Radion → Open in browser** opens the
+same assistant in the default browser. OHIF remains a separate viewer for configured
 archive installations.
 
 1. Import `radion-synthetic-study.zip` from the worklist. When findings appear,
@@ -109,12 +109,13 @@ user's `Downloads`.
       is `False`
 - [ ] `Get-Command python, psql, pg_ctl` finds nothing (WindowsApps stubs included)
 - [ ] `%LOCALAPPDATA%\radion` does not exist
-- [ ] unzip, double-click `Radion.cmd`: the worklist opens in the browser and
-      shows "Stored on this computer in C:\Users\<user>\AppData\Local\radion"
+- [ ] unzip, double-click `Radion.cmd`: the assistant opens in the browser; the
+      Worklist shows "Stored on this computer in
+      C:\Users\<user>\AppData\Local\radion"
 - [ ] drop the exam on the drop zone: the reading room opens and the findings
       appear without a reload (or, over SSH: `python\python.exe -I
       desktop_smoke.py http://127.0.0.1:<port> exam.zip` prints the findings)
-- [ ] double-click `Radion.cmd` again: the "open the worklist / stop radion"
+- [ ] double-click `Radion.cmd` again: the "open the assistant / stop radion"
       dialog appears; "No" stops radion; Task Manager shows no `pythonw` and no
       `postgres` for this user afterwards
 - [ ] `Radion doctor.cmd` prints `0 failure(s)` while radion runs
@@ -131,7 +132,7 @@ equivalent there; the dialog needs a desktop session and is checked by hand.
 Copy `radion-macos-arm64.tar.gz`, `desktop_smoke.py` and the exam.
 
 - [ ] `~/Library/Application Support/radion` does not exist
-- [ ] extract, double-click `Radion.app` (or `open Radion.app`): the worklist
+- [ ] extract, double-click `Radion.app` (or `open Radion.app`): the assistant
       opens; the dialog "radion is running at … / Exams are stored in …" stays
       on screen
 - [ ] drop the exam: the findings appear
@@ -146,7 +147,7 @@ Copy `radion-macos-arm64.tar.gz`, `desktop_smoke.py` and the exam.
 ## 4. Linux (tarball)
 
 - [ ] `./radion` from the extracted folder with `env -i HOME=<fresh dir>
-      PATH=/usr/bin:/bin`: worklist answers, exam gives findings,
+      PATH=/usr/bin:/bin`: assistant answers, exam gives findings,
       `./radion --stop` leaves no process
 
 ## 5. In the release PR
