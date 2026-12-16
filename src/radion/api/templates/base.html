@@ -387,7 +387,7 @@ details[open] summary { margin-bottom: 8px; }
 <div class="app-shell">
 <aside class="app-sidebar" aria-label="Radion navigation">
   <div class="sidebar-head">
-    <a class="brand" href="/worklist" aria-label="Radion Worklist">
+    <a class="brand" href="/assistant" aria-label="Radion Assistant">
       <svg viewBox="0 0 512 512" fill="none" aria-hidden="true">
         <rect width="512" height="512" rx="112" fill="#0b0d10"/>
         <circle cx="256" cy="256" r="138" stroke="#56a8ff" stroke-width="26"/>
@@ -406,6 +406,10 @@ details[open] summary { margin-bottom: 8px; }
   </div>
   {% set path = request.url.path %}
   <nav class="side-nav" aria-label="Primary">
+    <a href="/assistant" {% if path.startswith("/assistant") %}aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg>
+      <span>Assistant</span>
+    </a>
     <a href="/worklist" {% if path.startswith(("/worklist", "/studies", "/runs")) %}aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M8 4.5v5"/></svg>
       <span>Worklist</span>

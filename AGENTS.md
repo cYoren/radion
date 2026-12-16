@@ -2,6 +2,14 @@
 
 ## Current direction
 Radion is a general-purpose evidence-first radiology harness for agents: deterministic instruments and a scoreboard. Follow the project lead's latest explicit directions; do not resurrect superseded decisions from old notes.
+
+The shipping product is the Electron desktop app: the shell lives in `desktop/`
+and is launched through `src/radion/desktop.py` (`radion.desktop`), which starts
+the bundled Postgres and prints the URL the shell opens on. That entry screen is
+the Assistant start page at `/assistant`; the same console is served by
+`radion serve` and by `docker compose` behind the gateway. Change or verify UI in
+that shell as well as in a browser, and check `desktop/src/main.ts` when the
+entry URL or the window frame changes.
 ## Where to start
 
 1. Read [ROADMAP.md](ROADMAP.md) for active work. For broad requests such as "work on the roadmap and everything we need to implement", start with the next unblocked item, keep changes bounded and advance compatible work.

@@ -76,8 +76,8 @@ fi
 say "Done."
 cat <<EOF
 
+  Assistant (start screen)        http://localhost:${GATEWAY_PORT}
   Worklist                        http://localhost:${GATEWAY_PORT}/worklist
-  Evidence console                http://localhost:${GATEWAY_PORT}
   Benchmark scorecard             http://localhost:${GATEWAY_PORT}/scorecard
   Agent harness (scripted run)    http://localhost:${GATEWAY_PORT}/agent
   MCP endpoint (agents)           http://localhost:${MCP_PORT}/mcp

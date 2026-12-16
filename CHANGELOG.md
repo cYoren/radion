@@ -17,6 +17,13 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   the prompt.
 
 ### Changed
+- **Assistant start screen is the app's home (2026-12-16).** The console root and
+  the Electron desktop shell now open on the Assistant start page (`/assistant`)
+  instead of the Worklist: ask for a read, pick a study, model, tools and read
+  protocol, and follow the runs. The study dashboard moved to `/studies` and the
+  sidebar gained an Assistant entry. The frameless shell's drag handle and window
+  controls live on the new page's sidebar head, and the shell keeps that sidebar
+  expanded so the controls stay reachable.
 - **Radiologist-facing UI cleanup (2026-12-15).** Removed technical clutter from
   the primary screens: Worklist hides DICOM UIDs, data-class jargon, bulk
   controls until selection, and collapses NIfTI research import; Study hides

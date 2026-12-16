@@ -192,6 +192,31 @@ def test_healthz_is_a_bare_liveness_answer(client):
     assert response.json() == {"status": "ok"}
 
 
+def test_the_assistant_home_is_the_root_and_the_study_dashboard_moved(client, store):
+    store.upsert_study({
+        "study_uid": "1.2.826.0.1.3680043.10.3397.401",
+        "description": "Assistant home CT",
+        "modality": "CT",
+        "study_date": None,
+        "body_region": "chest",
+        "primary_series_uid": None,
+        "classification": "{}",
+        "series": "[]",
+    })
+    home = client.get("/")
+    assert home.status_code == 200
+    # The start screen is the assistant shell, seeded from the worklist.
+    assert 'id="as-app"' in home.text
+    assert "Assistant home CT" in home.text
+    assert "Assistant home CT" in client.get("/assistant").text
+
+    # The study dashboard that used to be the root still answers on its own path.
+    dashboard = client.get("/studies")
+    assert dashboard.status_code == 200
+    assert "Ingested studies and the tools this deployment can run." in dashboard.text
+    assert 'id="as-app"' not in dashboard.text
+
+
 def test_agent_workspace_separates_research_and_scopes_approval(client, store):
     from radion.bench.ledger import PostgresLedger, new_run_id
     from radion.bench.models import BenchCall, BenchRun
@@ -347,11 +372,12 @@ def test_ingest_and_analyse_a_study(client, phantom_dir):
                 f"viewer link lost the study uid on {path}"
             )
 
-    # The JSON and HTML worklists both link to the latest analysis.
+    # The JSON worklist carries the latest analysis; the radiologist-first HTML
+    # worklist links to the study page instead of the raw run.
     page = client.get("/worklist")
     assert page.status_code == 200
     assert study_uid[:44] in page.text
-    assert f'href="/runs/{bundle_id}"' in page.text
+    assert f'href="/studies/{study_uid}"' in page.text
     worklist = client.get("/api/v1/worklist").json()["worklist"]
     row = next(item for item in worklist if item["study_uid"] == study_uid)
     assert row["bundle_id"] == bundle_id
@@ -435,7 +461,17 @@ def test_console_password_gates_the_html_pages(monkeypatch, db_url, tmp_path):
     basic = "Basic " + base64.b64encode(b"radion:console-pw").decode()
     wrong = "Basic " + base64.b64encode(b"radion:nope").decode()
     with TestClient(create_app()) as test_client:
-        for path in ("/", "/worklist", "/agent", "/agent-runs", "/ui/agent-runs", "/research", "/settings"):
+        for path in (
+            "/",
+            "/assistant",
+            "/studies",
+            "/worklist",
+            "/agent",
+            "/agent-runs",
+            "/ui/agent-runs",
+            "/research",
+            "/settings",
+        ):
             assert test_client.get(path).status_code == 401, path
             assert test_client.get(path, headers={"Authorization": wrong}).status_code == 401, path
             assert test_client.get(path, headers={"Authorization": basic}).status_code == 200, path

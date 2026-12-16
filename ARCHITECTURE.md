@@ -332,6 +332,18 @@ and `gateway`. Two URLs:
 Same-origin proxying through the gateway removes CORS entirely, which is the
 single most common cause of "the viewer shows nothing".
 
+### The desktop shell
+
+`tools/bundle.py` builds one download per OS. The user double-clicks
+`Radion.cmd` (Windows), `Radion.app` (macOS) or `radion` (Linux): the Electron
+shell in `desktop/` starts the bundled Python and PostgreSQL through
+`radion.desktop` and loads the Assistant start page (`/assistant`). The shell
+draws no frame, so the page it opens owns the title bar: the sidebar head is the
+drag handle and carries the window controls, and the desktop shell keeps that
+sidebar expanded. The entry URL is written once, in `home_url()` in
+`src/radion/desktop.py`, printed as the readiness line, and matched by the regex
+in `desktop/src/main.ts`. Change one and the other must follow.
+
 No Kubernetes. No service mesh. If this ever needs to scale, the queue already
 supports multiple workers and Orthanc can be swapped for dcm4chee without
 touching our code because the boundary is DICOMweb.
