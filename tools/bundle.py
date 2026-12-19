@@ -272,7 +272,7 @@ def _version() -> str:
     return "0"
 
 
-def build(target: Target, out_root: Path, cache: Path, *, installer: bool = False) -> Path:
+def build(target: Target, out_root: Path, cache: Path, *, installer: bool = False, msix: bool = False) -> Path:
     out = out_root / f"radion-{target.name}"
     if out.exists():
         shutil.rmtree(out)
@@ -297,6 +297,8 @@ def build(target: Target, out_root: Path, cache: Path, *, installer: bool = Fals
 
     if installer:
         return build_windows_installer(out, cache)
+    if msix:
+        return build_windows_msix(out, cache)
 
     if electron_linux:
         print(f"[{target.name}] electron app")
@@ -376,7 +378,14 @@ def build_linux_electron(out: Path, runtime: Path, cache: Path) -> None:
     print(f"[linux-x86_64] electron {release} commit {commit}")
 
 
-def build_windows_installer(runtime: Path, cache: Path) -> Path:
+def _windows_payload(runtime: Path, cache: Path, payload: Path) -> str:
+    """Lay out the Windows Electron app in ``payload``; return the build commit.
+
+    The NSIS installer and the Microsoft Store package ship this same tree:
+    ``Radion.exe`` at the root, the app code under ``resources/app`` and the
+    Python/PostgreSQL runtime under ``resources/runtime`` (moved there from
+    ``runtime``).
+    """
     desktop = REPO / "desktop"
     client = REPO / "client"
     npm = "npm.cmd" if sys.platform == "win32" else "npm"
@@ -390,34 +399,97 @@ def build_windows_installer(runtime: Path, cache: Path) -> Path:
         _ELECTRON_WINDOWS_SHA256,
         cache,
     )
-    installer = runtime.parent / f"Radion-Setup-{_version()}-x64.exe"
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    with zipfile.ZipFile(electron) as archive:
+        archive.extractall(payload)
+    (payload / "electron.exe").rename(payload / "Radion.exe")
+    app = payload / "resources" / "app"
+    app.mkdir()
+    (app.parent / "default_app.asar").unlink()
+    shutil.copy2(desktop / "package.json", app)
+    shutil.copytree(desktop / "dist", app / "dist")
+    shutil.copytree(desktop / "assets", app / "assets")
+    demo_data = REPO / "demo-data"
+    if demo_data.is_dir():
+        shutil.copytree(demo_data, payload / "resources" / "demo-data")
+    shutil.move(runtime, payload / "resources" / "runtime")
+    _write(payload / "build-commit.txt", commit + "\n")
+    shutil.copy2(REPO / "LICENSE", payload / "RADION-LICENSE.txt")
+    shutil.copy2(REPO / "NOTICE", payload / "RADION-NOTICE.txt")
+    return commit
+
+
+def build_windows_installer(runtime: Path, cache: Path) -> Path:
+    installer = runtime.parent / f"Radion-Setup-{_version()}-x64.exe"
     with tempfile.TemporaryDirectory(prefix="radion-installer-", dir=runtime.parent) as tmp:
         payload = Path(tmp) / "payload"
-        with zipfile.ZipFile(electron) as archive:
-            archive.extractall(payload)
-        (payload / "electron.exe").rename(payload / "Radion.exe")
-        app = payload / "resources" / "app"
-        app.mkdir()
-        (app.parent / "default_app.asar").unlink()
-        shutil.copy2(desktop / "package.json", app)
-        shutil.copytree(desktop / "dist", app / "dist")
-        shutil.copytree(desktop / "assets", app / "assets")
-        demo_data = REPO / "demo-data"
-        if demo_data.is_dir():
-            shutil.copytree(demo_data, payload / "resources" / "demo-data")
-        shutil.move(runtime, payload / "resources" / "runtime")
-        _write(payload / "build-commit.txt", commit + "\n")
-        shutil.copy2(REPO / "LICENSE", payload / "RADION-LICENSE.txt")
-        shutil.copy2(REPO / "NOTICE", payload / "RADION-NOTICE.txt")
+        commit = _windows_payload(runtime, cache, payload)
         define = "/D" if sys.platform == "win32" else "-D"
         subprocess.run(
             ["makensis", f"{define}PAYLOAD={payload}", f"{define}OUTPUT={installer}",
-             f"{define}VERSION={_version()}", str(desktop / "windows.nsi")],
+             f"{define}VERSION={_version()}", str(REPO / "desktop" / "windows.nsi")],
             check=True,
         )
     print(f"{installer}: {installer.stat().st_size} bytes, sha256 {_sha256(installer)}, commit {commit}")
     return installer
+
+
+def msix_version(version: str) -> str:
+    """MSIX wants four numeric parts and the Store wants the last one 0."""
+    parts = [str(int(p)) for p in version.split(".")[:3]]
+    parts += ["0"] * (3 - len(parts))
+    return ".".join(parts + ["0"])
+
+
+def msix_manifest(version: str) -> str:
+    template = (REPO / "desktop" / "msix" / "AppxManifest.xml").read_text(encoding="utf-8")
+    return template.replace("{version}", msix_version(version))
+
+
+def find_makeappx() -> str | None:
+    """makeappx.exe from MAKEAPPX, PATH or the newest Windows 10/11 SDK."""
+    explicit = os.environ.get("MAKEAPPX")
+    if explicit:
+        return explicit
+    found = shutil.which("makeappx")
+    if found:
+        return found
+    kits = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits" / "10" / "bin"
+    candidates = sorted(
+        kits.glob("10.*/x64/makeappx.exe"),
+        key=lambda p: [int(x) for x in p.parent.parent.name.split(".")],
+    )
+    return str(candidates[-1]) if candidates else None
+
+
+def build_windows_msix(runtime: Path, cache: Path) -> Path:
+    """Microsoft Store package: the installer's tree plus an AppxManifest.
+
+    The unpacked tree stays next to the package (``radion-msix/``) so it can
+    be launched with ``radion-msix\\Radion.exe`` before the package is
+    uploaded. On Windows the bundled interpreter precompiles the standard
+    library and site-packages, because the Store installs the package
+    read-only and Python could not write its bytecode cache there.
+    """
+    makeappx = find_makeappx()
+    if makeappx is None:
+        sys.exit("makeappx.exe not found: install the Windows SDK or set MAKEAPPX")
+    payload = runtime.parent / "radion-msix"
+    if payload.exists():
+        shutil.rmtree(payload)
+    commit = _windows_payload(runtime, cache, payload)
+    if sys.platform == "win32":
+        python = payload / "resources" / "runtime" / "python" / "python.exe"
+        # unchecked-hash: the Store does not keep source mtimes, so
+        # timestamp-checked bytecode would be ignored on every start.
+        subprocess.run([str(python), "-I", "-m", "compileall", "-q", "-j", "0",
+                        "--invalidation-mode", "unchecked-hash", str(python.parent / "Lib")], check=False)
+    shutil.copytree(REPO / "desktop" / "msix" / "Assets", payload / "Assets")
+    _write(payload / "AppxManifest.xml", msix_manifest(_version()))
+    package = runtime.parent / f"Radion-{msix_version(_version())}-x64.msix"
+    subprocess.run([makeappx, "pack", "/o", "/h", "SHA256", "/d", str(payload), "/p", str(package)], check=True)
+    print(f"{package}: {package.stat().st_size} bytes, sha256 {_sha256(package)}, commit {commit}")
+    return package
 
 
 def _size(path: Path) -> str:
@@ -435,16 +507,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=REPO / "dist")
     parser.add_argument("--cache", type=Path, default=REPO / ".bundle-cache")
     parser.add_argument("--installer", action="store_true", help="build a per-user Windows x64 NSIS installer")
+    parser.add_argument("--msix", action="store_true",
+                        help="build the Windows x64 Microsoft Store package (needs makeappx)")
     args = parser.parse_args(argv)
     if shutil.which("uv") is None:
         sys.exit("uv is needed to build a bundle (not to run one)")
     if args.installer and (args.target != "windows-x86_64" or shutil.which("makensis") is None):
         parser.error("--installer requires the windows-x86_64 target and makensis on PATH")
+    if args.msix and (args.target != "windows-x86_64" or args.installer):
+        parser.error("--msix requires the windows-x86_64 target and cannot be combined with --installer")
     if args.installer and subprocess.check_output(
         ["git", "status", "--porcelain", "--untracked-files=no"], cwd=REPO
     ):
         parser.error("commit tracked changes before building an installer")
-    build(TARGETS[args.target], args.out.resolve(), args.cache.resolve(), installer=args.installer)
+    build(TARGETS[args.target], args.out.resolve(), args.cache.resolve(), installer=args.installer, msix=args.msix)
     return 0
 
 

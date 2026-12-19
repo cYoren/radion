@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Microsoft Store package for the Electron desktop app. The msix option of
+     tools/bundle.py fills in the version. Identity, publisher and names are
+     the values on the Partner Center product identity page for Radion
+     (Store ID 9P2ZDPG4R2N3); keep them equal to it. The Store signs the
+     package, so it ships unsigned. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+  <Identity
+    Name="Medhub.Radion"
+    Publisher="CN=40A67A59-1CA1-4580-B2FD-6432C3C48584"
+    Version="{version}"
+    ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Radion</DisplayName>
+    <PublisherDisplayName>Medhub</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="Radion" Executable="Radion.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Radion"
+        Description="Research instruments for measuring medical images. Not a medical device."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

@@ -85,6 +85,7 @@ Windows window launch, and downloaded-file SmartScreen remain unverified.
 ```sh
 python tools/bundle.py --target windows-x86_64
 python tools/bundle.py --target windows-x86_64 --installer
+python tools/bundle.py --target windows-x86_64 --msix   # on Windows, Microsoft Store
 python tools/bundle.py --target macos-arm64
 python tools/bundle.py --target linux-x86_64
 ```
@@ -92,6 +93,12 @@ python tools/bundle.py --target linux-x86_64
 The installer build needs NSIS (`makensis` on `PATH`), Node, and the dependencies
 from both `desktop/package-lock.json` and `client/package-lock.json`. It embeds
 the exact Git commit in `build-commit.txt` and prints its size and SHA-256.
+
+The Microsoft Store package (`--msix`) is the same tree with
+`desktop/msix/AppxManifest.xml` (Partner Center identity `Medhub.Radion`) and
+its logos. It needs `makeappx.exe` from the Windows SDK, ships unsigned because
+the Store signs it, and leaves the unpacked tree in `dist/radion-msix/` so
+`Radion.exe` there can be launched before the package is uploaded.
 
 - [ ] all three builds run from the same commit; paste the last line of each
       (unpacked size and download size)
