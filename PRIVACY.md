@@ -10,7 +10,7 @@ Windows app distributed through the Microsoft Store.
 Radion runs entirely on your computer. Its server, database and viewer listen
 only on 127.0.0.1, so other computers cannot reach them. The images and studies
 you import, the measurements, findings and reports you make, and the app's
-settings are stored in your Windows user profile (`%LOCALAPPDATA%\radion`).
+settings are stored in the app's own data folder in your Windows user profile.
 Medhub does not receive any of it.
 
 Radion has no account, no advertising, no analytics and no crash reporting.
@@ -34,8 +34,8 @@ Use de-identified data unless your institution's rules allow otherwise.
 
 ## Removing your data
 
-Uninstalling Radion removes the app. To remove your data as well, delete the
-`%LOCALAPPDATA%\radion` folder.
+Uninstalling Radion from Windows Settings removes the app together with its data
+folder. Export anything you want to keep first.
 
 ## Contact
 
