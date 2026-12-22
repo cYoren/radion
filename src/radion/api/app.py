@@ -129,8 +129,8 @@ def create_app() -> FastAPI:
         title="radion",
         version=PLATFORM_VERSION,
         description=(
-            "Local-first, evidence-first radiology AI platform. "
-            "Preliminary research output - not a clinical diagnostic device."
+            "Local-first, evidence-first research instruments for medical images. "
+            "For research use only. Not a medical device. Not for diagnosis or patient management."
         ),
     )
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -1554,7 +1554,7 @@ def create_app() -> FastAPI:
             "approval": {"label": approval_label, "tone": approval_tone},
             "guide": guide,
             "demoCount": len(_demo_cases(current)),
-            "defaultReviewer": "dr.local",
+            "defaultReviewer": "local.reviewer",
         }
         grouped: dict[str, list[dict]] = {}
         for study in studies:

@@ -87,7 +87,8 @@ def test_pipeline_is_deterministic_in_bundle_id(analysis, phantom_dir, tmp_path)
 
 def test_pipeline_report_contains_a_disclaimer(analysis):
     result, _ = analysis
-    assert "not a diagnosis" in result.bundle.report.disclaimer.lower()
+    disclaimer = result.bundle.report.disclaimer.lower()
+    assert "not a medical device" in disclaimer and "not for diagnosis" in disclaimer
     assert any("preliminary" in item.lower() for item in result.bundle.report.limitations)
 
 

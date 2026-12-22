@@ -1,4 +1,4 @@
-# The reading room: the interface for radiologists
+# The reading room: the interface for research readers
 
 Phase B7 of `docs/AGENT-HARNESS-BRIEF.md`, specified. The reading room is where
 a radiologist, with no terminal, opens an exam, runs an agent on it, checks what

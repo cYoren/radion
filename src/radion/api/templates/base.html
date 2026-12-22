@@ -461,13 +461,13 @@ details[open] summary { margin-bottom: 8px; }
       if (savedRev) rev.value = savedRev;
     } catch (e) {}
     rev.addEventListener("change", function(){
-      var v = rev.value.trim() || "dr.local";
+      var v = rev.value.trim() || "local.reviewer";
       rev.value = v;
       try { localStorage.setItem("radion_reviewer", v); } catch (e) {}
     });
   }
   window.radionReviewer = function(){
-    return (rev && rev.value.trim()) ? rev.value.trim() : "dr.local";
+    return (rev && rev.value.trim()) ? rev.value.trim() : "local.reviewer";
   };
   if (window.radionDesktop) {
     document.documentElement.classList.add("is-electron");

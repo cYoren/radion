@@ -697,7 +697,7 @@
 
   const reviewerInput = byId("radion-reviewer-input");
   function reviewerValue() {
-    return (reviewerInput && reviewerInput.value.trim()) || "dr.local";
+    return (reviewerInput && reviewerInput.value.trim()) || "local.reviewer";
   }
   function initialsOf(name) {
     const parts = name.replace(/[^A-Za-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);

@@ -4,7 +4,7 @@ General-purpose product design, not a second roadmap. [ROADMAP](../ROADMAP.md) o
 
 ## The point
 
-Give radiology agents deterministic instruments over MCP (see, navigate, point, measure, segment) and a reproducible scoreboard against independent references. A radiologist can audit, replay and correct the same operations. Breadth comes from measurement primitives and task families rather than building a clinical detector for every condition. Radiologists and hospitals are the product priority when features conflict (founder decision 2026-11-22); agent builders use the same runtime and benchmark. External evaluation pilots can start on public/synthetic exams; clinical adoption is a separate gate.
+Give radiology agents deterministic instruments over MCP (see, navigate, point, measure, segment) and a reproducible scoreboard against independent references. A radiologist can audit, replay and correct the same operations. Breadth comes from measurement primitives and task families rather than building a clinical detector for every condition. Research readers (radiologists and imaging researchers) are the product priority when features conflict (founder decision 2026-11-22); agent builders use the same runtime and benchmark. External evaluation pilots can start on public/synthetic exams. Radion is research software: for research use only, not a medical device, not for diagnosis or patient management.
 
 ## Non-negotiables
 

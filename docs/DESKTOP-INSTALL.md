@@ -1,4 +1,4 @@
-# A desktop install a radiologist can run
+# A desktop install a researcher can run
 
 Status: option A is built (`tools/bundle.py`, `radion desktop`) and ran on a
 clean, non-admin Windows 11 account and a clean macOS profile, 2026-11-22.
@@ -80,7 +80,7 @@ These three are the reason this document exists rather than a finished installer
    versus a zip that the user unzips and runs).
 2. **The database.** A or C. A is my recommendation, C is a real option if the
    priority is "one small file", and the answer changes the release calendar.
-3. **The data-protection scope of a clinical install.** What a radiologist's
+3. **The data-protection scope of a research install.** What a radiologist's
    workstation build must promise: encryption at rest for the work directory,
    audit retention, a no-telemetry statement, de-identification before any model
    sees pixels (ADR 0014 is the current gate), and the exact "not a medical

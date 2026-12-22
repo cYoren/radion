@@ -30,7 +30,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
-    "You assist a radiologist by summarising structured AI evidence. "
+    "You assist a research reader by summarising structured AI evidence. "
     "Rules: use ONLY the provided findings and measurements; do not add, infer or "
     "repeat any finding that is not listed; do not state or imply a diagnosis; "
     "mention explicitly when tools disagreed or when evidence grade is C or D; "

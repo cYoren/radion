@@ -204,12 +204,12 @@ try {
       <span class="ui-as-anchor ui-as-user-menu">
         <button type="button" class="ui-as-user" id="as-user-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="as-user-menu">
           <span class="ui-as-user__initials" id="as-user-initials">DL</span>
-          <span class="ui-as-user__name" id="as-user-name" title="dr.local">dr.local</span>
+          <span class="ui-as-user__name" id="as-user-name" title="local.reviewer">local.reviewer</span>
           {{ icon('chevron-down', 14) }}
         </button>
         <div class="ui-as-menu" id="as-user-menu" role="menu" aria-labelledby="as-user-btn" hidden>
           <label class="as-user-field" for="radion-reviewer-input">Reviewer
-            <input id="radion-reviewer-input" type="text" autocomplete="off" spellcheck="false" value="dr.local" placeholder="dr.local">
+            <input id="radion-reviewer-input" type="text" autocomplete="off" spellcheck="false" value="local.reviewer" placeholder="local.reviewer">
           </label>
           <span class="ui-as-menu__sep" role="separator"></span>
           <button type="button" class="ui-as-menu__item" role="menuitem" id="as-theme-item">
@@ -483,6 +483,7 @@ try {
           <a class="ui-as-chip" data-n="5" href="/scorecard" title="Open Scorecard">{{ icon('chart', 15) }}<span>Scorecard</span></a>
         </div>
       </div>
+      <p class="ui-as-disclaimer">For research use only. Not a medical device. Not for diagnosis or patient management.</p>
     </section>
   </main>
 

@@ -470,8 +470,8 @@ class StructuredReport(BaseModel):
     findings_count: dict[str, int] = Field(default_factory=dict)
     review_state: ReviewState = ReviewState.UNREVIEWED
     disclaimer: str = (
-        "Preliminary machine-generated research output. Not a diagnosis. "
-        "Requires review by a qualified radiologist."
+        "Preliminary machine-generated research output. "
+        "For research use only. Not a medical device. Not for diagnosis or patient management."
     )
 
 

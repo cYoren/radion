@@ -241,7 +241,7 @@ def _limitations_section(
         ReportItem(
             text=(
                 "This is a preliminary research output generated from structured model evidence. "
-                "It is not a diagnosis and must be reviewed by a qualified radiologist. "
+                "For research use only. Not a medical device. Not for diagnosis or patient management. "
                 "Detection tools in this configuration are not clinically validated."
             )
         )
