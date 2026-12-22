@@ -509,16 +509,25 @@ def _run_scripted_steps(
             )
 
             slice_idx = int(round(mask_meas["centroid_voxel"][0]))
+            # The in-plane diameters are measured on the slice where the mask is
+            # widest; name and show that slice, so the claim, the view and the
+            # measurement all point at the same image.
+            if isinstance(bi_meas.get("slice_index"), int):
+                slice_idx = int(bi_meas["slice_index"])
             slice_idx = max(0, min(slices - 1, slice_idx))
+            # The crop is centred on the mask's centroid, moved onto that slice.
+            cv = mask_meas["centroid_voxel"]
+            on_slice = target.geometry.voxel_to_patient(float(cv[2]), float(cv[1]), float(slice_idx))
+            view_center = [float(on_slice.x), float(on_slice.y), float(on_slice.z)]
             crop = recorder.call(
                 "render_view",
                 study_uid=study_uid,
                 slice_index=slice_idx,
-                center_mm=list(centroid),
+                center_mm=view_center,
                 size_mm=list(_crop_side_mm(float(mask_meas["equivalent_diameter_mm"]))),
                 window="lung" if modality == "CT" else "auto",
                 overlay_observation=primary_obs_id,
-                marks_mm=[list(centroid)],
+                marks_mm=[view_center],
                 out_size=512,
             )
             crop_view_id = crop.get("view_id")

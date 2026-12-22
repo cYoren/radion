@@ -308,6 +308,9 @@ def test_reading_room_end_to_end_upload_run_sse_correct_and_report(rr_client, ph
     assert sse_res.status_code == 200
     assert "event: step" in sse_res.text
     assert "event: done" in sse_res.text
+    # Every crop the agent renders sits on the slice it names (the slice the
+    # in-plane diameters were measured on), so no render is refused.
+    assert "off slice" not in sse_res.text
 
     # 4. Radiologist uses the hand instrument palette on the same study
     dist_res = rr_client.post(
