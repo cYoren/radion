@@ -131,33 +131,93 @@ jobs:
           else { Write-Host '::warning::no Radion window within 30 s of launch' }
           try { Shot '1-first-seconds' } catch { Write-Host "screenshot failed: $_" }
 
+          Start-Sleep 4
+          try { Shot '2-after-5-seconds' } catch { Write-Host "screenshot failed: $_" }
+          icacls $installed.InstallLocation
+
+          # The runner user is a full administrator with UAC off. PostgreSQL then
+          # restarts initdb with a restricted token, and from the package's
+          # read-only folder that child is refused ("Access is denied"). With UAC on
+          # (the Windows default) or as a standard user that path is never taken, so
+          # here a failure is a warning; the standard-user run below is the check.
           $state = Join-Path $data 'run\desktop.json'
           $port = $null
-          for ($i = 0; $i -lt 120 -and -not $port; $i++) {
+          for ($i = 0; $i -lt 60 -and -not $port; $i++) {
             Start-Sleep 2
             if (Test-Path $state) { try { $port = (Get-Content $state -Raw | ConvertFrom-Json).http_port } catch {} }
           }
-          if (-not $port) { Get-ChildItem -Recurse (Join-Path $data 'logs') -ErrorAction SilentlyContinue | Get-Content -Tail 80; throw 'the installed app did not start its runtime' }
-          $ok = $false
-          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
-            Start-Sleep 2
-            try { $ok = (Invoke-WebRequest "http://127.0.0.1:$port/healthz" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 } catch {}
+          Start-Sleep 5
+          try { Shot '3-after-start' } catch { Write-Host "screenshot failed: $_" }
+          if ($port) { Write-Host ("Installed app up on port {0} after {1:n0} s" -f $port, ((Get-Date) - $started).TotalSeconds) }
+          else {
+            Write-Host '::warning::installed app as a UAC-off administrator: runtime did not start (PostgreSQL restricted token); see the standard-user check'
+            Get-ChildItem -Recurse (Join-Path $data 'logs') -ErrorAction SilentlyContinue | Select-Object -First 3 | Get-Content -Tail 12
           }
-          if (-not $ok) { throw 'healthz never answered from the installed app' }
-          Write-Host ("Installed app up on port {0} after {1:n0} s" -f $port, ((Get-Date) - $started).TotalSeconds)
-          Start-Sleep 15
-          try { Shot '2-home' } catch { Write-Host "screenshot failed: $_" }
-          $code = 0
-          $py = Join-Path $installed.InstallLocation 'resources\runtime\python\python.exe'
-          & $py -I tools\desktop_smoke.py "http://127.0.0.1:$port" C:\ph.zip
-          $code = $LASTEXITCODE
           Get-Process Radion, python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 5
+
+          # Standard user: run the installed runtime as a user without admin rights,
+          # from the installed (read-only) files.
+          $user = 'radionci'
+          $password = [Convert]::ToBase64String([byte[]](1..24 | ForEach-Object { Get-Random -Maximum 256 })) + 'a1!A'
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name $user -Password $secure -PasswordNeverExpires | Out-Null
+          Add-LocalGroupMember -Group 'Users' -Member $user -ErrorAction SilentlyContinue
+          $root = 'C:\radion-std'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          icacls $root /grant "${user}:(OI)(CI)F" /T /Q | Out-Null
+          icacls 'C:\ph.zip' /grant "${user}:R" | Out-Null
+          $py = Join-Path $installed.InstallLocation 'resources\runtime\python\python.exe'
+          $bundle = Join-Path $installed.InstallLocation 'resources\runtime'
+          $script = Join-Path $root 'run.cmd'
+          Set-Content -Path $script -Encoding ascii -Value @(
+            '@echo off',
+            "set RADION_DESKTOP_ROOT=$root",
+            "set RADION_BUNDLE_DIR=$bundle",
+            "cd /d `"$bundle`"",
+            "`"$py`" -I -m radion.desktop --no-browser > `"$root\out.txt`" 2>&1"
+          )
+          $credential = New-Object System.Management.Automation.PSCredential ($user, $secure)
+          $stdProc = Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"$script`"" -Credential $credential `
+            -LoadUserProfile -WorkingDirectory $root -WindowStyle Hidden -PassThru
+          $stdState = Join-Path $root 'run\desktop.json'
+          $stdPort = $null
+          for ($i = 0; $i -lt 120 -and -not $stdPort; $i++) {
+            Start-Sleep 2
+            if (Test-Path $stdState) { try { $stdPort = (Get-Content $stdState -Raw | ConvertFrom-Json).http_port } catch {} }
+          }
+          $code = 1
+          if ($stdPort) {
+            $ok = $false
+            for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+              Start-Sleep 2
+              try { $ok = (Invoke-WebRequest "http://127.0.0.1:$stdPort/healthz" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 } catch {}
+            }
+            if ($ok) {
+              Write-Host "Standard user: installed runtime up on port $stdPort"
+              & $py -I tools\desktop_smoke.py "http://127.0.0.1:$stdPort" C:\ph.zip
+              $code = $LASTEXITCODE
+            }
+          }
+          if ($code -ne 0) { Get-Content "$root\out.txt" -Tail 60 -ErrorAction SilentlyContinue; Get-ChildItem -Recurse "$root\logs" -ErrorAction SilentlyContinue | Get-Content -Tail 60 }
+          Stop-Process -Id $stdProc.Id -Force -ErrorAction SilentlyContinue
+          Get-Process python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Remove-LocalUser -Name $user
+          Start-Sleep 5
+
           Remove-AppxPackage -Package $installed.PackageFullName
           $left = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)"
           if (Test-Path $left) { Write-Host "::warning::data folder still there after uninstall: $left" } else { Write-Host 'Uninstall removed the data folder' }
           Get-ChildItem "Cert:\LocalMachine\TrustedPeople" | Where-Object Subject -eq $publisher | Remove-Item
-          if ($code -ne 0) { throw 'smoke test against the installed app failed' }
+          # The screenshots as text too, for readers who cannot open artifacts.
+          Get-ChildItem $shots -Filter *.png | ForEach-Object {
+            $source = [System.Drawing.Image]::FromFile($_.FullName)
+            $small = New-Object System.Drawing.Bitmap $source, 960, 540
+            $jpg = Join-Path $shots ($_.BaseName + '.jpg')
+            $small.Save($jpg, [System.Drawing.Imaging.ImageFormat]::Jpeg); $small.Dispose(); $source.Dispose()
+            Write-Host "SHOT $($_.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($jpg)))"
+          }
+          if ($code -ne 0) { throw 'standard-user run of the installed files failed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
