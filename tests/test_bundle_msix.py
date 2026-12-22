@@ -35,7 +35,12 @@ def test_manifest_carries_partner_center_identity() -> None:
 
 
 def test_manifest_assets_exist() -> None:
+    """The manifest names the plain file; makepri resolves it to the qualified ones."""
     manifest = bundle.msix_manifest("0.1.1")
+    assets = REPO / "desktop" / "msix" / "Assets"
     for name in ("StoreLogo", "Square150x150Logo", "Square44x44Logo", "Wide310x150Logo"):
         assert f"Assets\\{name}.png" in manifest
-        assert (REPO / "desktop" / "msix" / "Assets" / f"{name}.png").is_file()
+        assert (assets / f"{name}.scale-100.png").is_file()
+        assert (assets / f"{name}.scale-200.png").is_file()
+    for size in (16, 24, 32, 48, 256):
+        assert (assets / f"Square44x44Logo.targetsize-{size}_altform-unplated.png").is_file()

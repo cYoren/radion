@@ -462,6 +462,37 @@ def find_makeappx() -> str | None:
     return str(candidates[-1]) if candidates else None
 
 
+def find_makepri(makeappx: str) -> str | None:
+    """makepri.exe from MAKEPRI, PATH or next to makeappx (same SDK)."""
+    explicit = os.environ.get("MAKEPRI")
+    if explicit:
+        return explicit
+    sibling = Path(makeappx).with_name("makepri.exe")
+    if sibling.is_file():
+        return str(sibling)
+    return shutil.which("makepri")
+
+
+def index_assets(makepri: str, payload: Path) -> None:
+    """Write resources.pri so Windows can pick the scale- and targetsize- images.
+
+    Only the manifest and Assets are indexed: indexing the whole runtime tree
+    would add thousands of files to the resource index for nothing.
+    """
+    with tempfile.TemporaryDirectory() as work_dir:
+        work = Path(work_dir)
+        project = work / "project"
+        shutil.copytree(payload / "Assets", project / "Assets")
+        shutil.copy2(payload / "AppxManifest.xml", project / "AppxManifest.xml")
+        config = work / "priconfig.xml"
+        subprocess.run([makepri, "createconfig", "/cf", str(config), "/dq", "en-US", "/pv", "10.0.0", "/o"], check=True)
+        subprocess.run(
+            [makepri, "new", "/pr", str(project), "/cf", str(config),
+             "/mn", str(project / "AppxManifest.xml"), "/of", str(payload / "resources.pri"), "/o"],
+            check=True,
+        )
+
+
 def build_windows_msix(runtime: Path, cache: Path) -> Path:
     """Microsoft Store package: the installer's tree plus an AppxManifest.
 
@@ -486,6 +517,10 @@ def build_windows_msix(runtime: Path, cache: Path) -> Path:
                         "--invalidation-mode", "unchecked-hash", str(python.parent / "Lib")], check=False)
     shutil.copytree(REPO / "desktop" / "msix" / "Assets", payload / "Assets")
     _write(payload / "AppxManifest.xml", msix_manifest(_version()))
+    makepri = find_makepri(makeappx)
+    if makepri is None:
+        sys.exit("makepri.exe not found: install the Windows SDK or set MAKEPRI")
+    index_assets(makepri, payload)
     package = runtime.parent / f"Radion-{msix_version(_version())}-x64.msix"
     subprocess.run([makeappx, "pack", "/o", "/h", "SHA256", "/d", str(payload), "/p", str(package)], check=True)
     print(f"{package}: {package.stat().st_size} bytes, sha256 {_sha256(package)}, commit {commit}")
