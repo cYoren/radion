@@ -9,13 +9,31 @@ on:
   workflow_dispatch:
   push:
     branches: [chore/windows-store]
-    paths: [".github/workflows/windows-store.yml", "tools/bundle.py", "desktop/**"]
+    paths: [".github/workflows/windows-store.yml", "tools/**", "desktop/**", "src/**", "client/**", "tests/**", "pyproject.toml"]
 
 permissions:
   contents: read
 
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Unit tests
+        run: uv run --python 3.12 --extra dev --extra mcp pytest -q
+      - name: PowerShell scripts parse
+        shell: pwsh
+        run: |
+          Get-ChildItem tools -Recurse -Filter *.ps1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors) { $errors | ForEach-Object { Write-Host "$($_.Extent.File):$($_.Extent.StartLineNumber): $($_.Message)" }; throw "parse errors in $($_.Name)" }
+            Write-Host "parses: $($_.FullName)"
+          }
   msix:
+    needs: tests
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -242,7 +260,6 @@ jobs:
           if-no-files-found: ignore
       - name: Windows App Certification Kit
         shell: pwsh
-        continue-on-error: true
         run: |
           $appcert = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
           if (-not (Test-Path $appcert)) { Write-Host '::warning::this runner has no Windows App Certification Kit; skipped'; exit 0 }
@@ -255,8 +272,12 @@ jobs:
             [xml]$xml = Get-Content $report
             Write-Host "WACK overall: $($xml.REPORT.OVERALL_RESULT)"
             $xml.SelectNodes('//TEST') | Where-Object { $_.RESULT -and $_.RESULT.'#cdata-section' -ne 'PASS' } |
-              ForEach-Object { Write-Host ("  {0}: {1}" -f $_.NAME, $_.RESULT.'#cdata-section') }
-          } else { Write-Host '::warning::WACK wrote no report' }
+              ForEach-Object {
+                Write-Host ("  {0} (optional: {1}): {2}" -f $_.NAME, $_.OPTIONAL, $_.RESULT.'#cdata-section')
+                $_.SelectNodes('.//MESSAGE') | Select-Object -First 5 | ForEach-Object { Write-Host "    $($_.TEXT.'#cdata-section')" }
+              }
+            if ($xml.REPORT.OVERALL_RESULT -ne 'PASS') { throw "WACK overall result: $($xml.REPORT.OVERALL_RESULT)" }
+          } else { throw 'WACK wrote no report' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
