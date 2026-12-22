@@ -206,12 +206,13 @@ jobs:
             }
             if ($ok) {
               Write-Host "Standard user, inside the package: runtime up on port $stdPort"
-              & $py -I tools\desktop_smoke.py "http://127.0.0.1:$stdPort" C:\ph.zip
+              & (Join-Path $env:OUT 'radion-msix\resources\runtime\python\python.exe') -I tools\desktop_smoke.py "http://127.0.0.1:$stdPort" C:\ph.zip
               $code = $LASTEXITCODE
             }
           }
-          if ($code -ne 0) {
-            Write-Host '::warning::standard-user run inside the package did not complete; details follow'
+          $stdFailed = ($code -ne 0)
+          if ($stdFailed) {
+            Write-Host '::error::standard-user run inside the package did not complete; details follow'
             Get-ChildItem -Recurse (Join-Path $stdData 'logs') -ErrorAction SilentlyContinue | Get-Content -Tail 40
           }
           Get-Process python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -230,6 +231,7 @@ jobs:
             $small.Save($jpg, [System.Drawing.Imaging.ImageFormat]::Jpeg); $small.Dispose(); $source.Dispose()
             Write-Host "SHOT $($_.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($jpg)))"
           }
+          if ($stdFailed) { throw 'The installed app did not pass the smoke test as a standard user' }
           $global:LASTEXITCODE = 0
       - uses: actions/upload-artifact@v4
         if: always()
