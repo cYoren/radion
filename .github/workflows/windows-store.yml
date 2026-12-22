@@ -2,7 +2,9 @@ name: Windows Store package
 
 # Builds the Microsoft Store package (tools/bundle.py --msix) on a Windows
 # runner, starts the unpacked app once and reads one synthetic study through
-# it, then keeps the .msix as a short-lived artifact.
+# it, then installs a test-signed copy the way a Store user gets it, starts
+# the installed app, runs the Windows App Certification Kit when the runner
+# has it, and keeps the unsigned .msix as a short-lived artifact.
 on:
   workflow_dispatch:
   push:
@@ -15,7 +17,7 @@ permissions:
 jobs:
   msix:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       OUT: C:\rmx
@@ -69,6 +71,124 @@ jobs:
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           Get-Process Radion, python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           if ($code -ne 0) { Get-ChildItem -Recurse "$env:RADION_DESKTOP_ROOT\logs" | Get-Content -Tail 80; throw 'smoke test failed' }
+      - name: Install a test-signed copy and start the installed app
+        shell: pwsh
+        run: |
+          # The Store signs the real package. To install it here, sign a copy with a
+          # throwaway certificate made in this run, with the same publisher name.
+          # Its key never leaves the runner and is deleted at the end of the step.
+          Remove-Item Env:RADION_DESKTOP_ROOT -ErrorAction SilentlyContinue
+          $package = Get-ChildItem $env:OUT -Filter 'Radion-*-x64.msix' | Select-Object -First 1
+          $publisher = 'CN=40A67A59-1CA1-4580-B2FD-6432C3C48584'
+          $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
+            -FriendlyName 'Radion CI test only' -CertStoreLocation 'Cert:\CurrentUser\My' `
+            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          $work = Join-Path $env:RUNNER_TEMP 'msix-test'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $cer = Join-Path $work 'test.cer'
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+          $signed = Join-Path $work 'Radion-test-signed.msix'
+          Copy-Item $package.FullName $signed
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
+            Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName | Select-Object -Last 1
+          & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint /s My $signed
+          if ($LASTEXITCODE -ne 0) { throw 'test signing failed' }
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+
+          Add-AppxPackage -Path $signed
+          $installed = Get-AppxPackage -Name 'Medhub.Radion'
+          if (-not $installed) { throw 'the package did not install' }
+          Write-Host "Installed $($installed.PackageFullName) at $($installed.InstallLocation)"
+
+          # Same runner quirk as above: the runner user is an administrator and
+          # PostgreSQL drops that group from its token, so let plain Users into the
+          # package's private data folder. A normal user owns that folder already.
+          $data = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache\Local\radion"
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          icacls $data /grant "*S-1-5-32-545:(OI)(CI)F" /T /Q | Out-Null
+
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $shots = Join-Path $env:RUNNER_TEMP 'installed-shots'
+          New-Item -ItemType Directory -Force -Path $shots | Out-Null
+          function Shot([string]$name) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bitmap.Save((Join-Path $shots "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            $graphics.Dispose(); $bitmap.Dispose()
+          }
+
+          $started = Get-Date
+          Start-Process explorer.exe "shell:AppsFolder\$($installed.PackageFamilyName)!Radion"
+          $splash = $null
+          for ($i = 0; $i -lt 30 -and -not $splash; $i++) {
+            Start-Sleep 1
+            $splash = Get-Process Radion -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+          }
+          if ($splash) { Write-Host ("A window was up after {0:n0} s" -f ((Get-Date) - $started).TotalSeconds) }
+          else { Write-Host '::warning::no Radion window within 30 s of launch' }
+          try { Shot '1-first-seconds' } catch { Write-Host "screenshot failed: $_" }
+
+          $state = Join-Path $data 'run\desktop.json'
+          $port = $null
+          for ($i = 0; $i -lt 120 -and -not $port; $i++) {
+            Start-Sleep 2
+            if (Test-Path $state) { try { $port = (Get-Content $state -Raw | ConvertFrom-Json).http_port } catch {} }
+          }
+          if (-not $port) { Get-ChildItem -Recurse (Join-Path $data 'logs') -ErrorAction SilentlyContinue | Get-Content -Tail 80; throw 'the installed app did not start its runtime' }
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep 2
+            try { $ok = (Invoke-WebRequest "http://127.0.0.1:$port/healthz" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 } catch {}
+          }
+          if (-not $ok) { throw 'healthz never answered from the installed app' }
+          Write-Host ("Installed app up on port {0} after {1:n0} s" -f $port, ((Get-Date) - $started).TotalSeconds)
+          Start-Sleep 15
+          try { Shot '2-home' } catch { Write-Host "screenshot failed: $_" }
+          $code = 0
+          $py = Join-Path $installed.InstallLocation 'resources\runtime\python\python.exe'
+          & $py -I tools\desktop_smoke.py "http://127.0.0.1:$port" C:\ph.zip
+          $code = $LASTEXITCODE
+          Get-Process Radion, python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 5
+          Remove-AppxPackage -Package $installed.PackageFullName
+          $left = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)"
+          if (Test-Path $left) { Write-Host "::warning::data folder still there after uninstall: $left" } else { Write-Host 'Uninstall removed the data folder' }
+          Get-ChildItem "Cert:\LocalMachine\TrustedPeople" | Where-Object Subject -eq $publisher | Remove-Item
+          if ($code -ne 0) { throw 'smoke test against the installed app failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-app-screens
+          path: ${{ runner.temp }}\installed-shots\*.png
+          retention-days: 2
+          if-no-files-found: ignore
+      - name: Windows App Certification Kit
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $appcert = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
+          if (-not (Test-Path $appcert)) { Write-Host '::warning::this runner has no Windows App Certification Kit; skipped'; exit 0 }
+          $package = Get-ChildItem $env:OUT -Filter 'Radion-*-x64.msix' | Select-Object -First 1
+          $report = Join-Path $env:RUNNER_TEMP 'wack\report.xml'
+          New-Item -ItemType Directory -Force -Path (Split-Path $report) | Out-Null
+          & $appcert reset
+          & $appcert test -appxpackagepath $package.FullName -reportoutputpath $report
+          if (Test-Path $report) {
+            [xml]$xml = Get-Content $report
+            Write-Host "WACK overall: $($xml.REPORT.OVERALL_RESULT)"
+            $xml.SelectNodes('//TEST') | Where-Object { $_.RESULT -and $_.RESULT.'#cdata-section' -ne 'PASS' } |
+              ForEach-Object { Write-Host ("  {0}: {1}" -f $_.NAME, $_.RESULT.'#cdata-section') }
+          } else { Write-Host '::warning::WACK wrote no report' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wack-report
+          path: ${{ runner.temp }}\wack\report.xml
+          retention-days: 2
+          if-no-files-found: ignore
       - name: Package details
         shell: pwsh
         run: Get-ChildItem $env:OUT -Filter *.msix | ForEach-Object { "$($_.Name) $($_.Length) bytes $((Get-FileHash $_.FullName).Hash)" }
