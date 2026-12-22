@@ -38,6 +38,13 @@ jobs:
         shell: pwsh
         run: |
           $app = Join-Path $env:OUT 'radion-msix'
+          # The runner user is an administrator, and files it creates are owned by the
+          # Administrators group. PostgreSQL drops that group from its token (it refuses
+          # to run as an administrator), so give plain Users the access a normal
+          # per-user install already has.
+          New-Item -ItemType Directory -Force -Path $env:RADION_DESKTOP_ROOT | Out-Null
+          icacls $env:OUT /grant "*S-1-5-32-545:(OI)(CI)RX" /T /Q | Out-Null
+          icacls $env:RADION_DESKTOP_ROOT /grant "*S-1-5-32-545:(OI)(CI)F" /T /Q | Out-Null
           $py = Join-Path $app 'resources\runtime\python\python.exe'
           $proc = Start-Process -FilePath (Join-Path $app 'Radion.exe') -PassThru
           $state = Join-Path $env:RADION_DESKTOP_ROOT 'run\desktop.json'
