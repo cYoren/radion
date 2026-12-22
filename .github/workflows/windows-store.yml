@@ -1,0 +1,74 @@
+name: Windows Store package
+
+# Builds the Microsoft Store package (tools/bundle.py --msix) on a Windows
+# runner, starts the unpacked app once and reads one synthetic study through
+# it, then keeps the .msix as a short-lived artifact.
+on:
+  workflow_dispatch:
+  push:
+    branches: [chore/windows-store]
+    paths: [".github/workflows/windows-store.yml", "tools/bundle.py", "desktop/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      OUT: C:\rmx
+      RADION_DESKTOP_ROOT: C:\rdata
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - name: npm ci
+        shell: pwsh
+        run: |
+          Push-Location desktop; npm ci --no-audit --no-fund; Pop-Location
+          Push-Location client; npm ci --no-audit --no-fund; Pop-Location
+      - name: Build the Store package
+        shell: pwsh
+        run: uv run --no-project --python 3.12 python tools/bundle.py --target windows-x86_64 --msix --out $env:OUT
+      - name: Start Radion.exe and read a synthetic study
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:OUT 'radion-msix'
+          $py = Join-Path $app 'resources\runtime\python\python.exe'
+          $proc = Start-Process -FilePath (Join-Path $app 'Radion.exe') -PassThru
+          $state = Join-Path $env:RADION_DESKTOP_ROOT 'run\desktop.json'
+          $port = $null
+          for ($i = 0; $i -lt 90 -and -not $port; $i++) {
+            Start-Sleep 2
+            if (Test-Path $state) { try { $port = (Get-Content $state -Raw | ConvertFrom-Json).http_port } catch {} }
+          }
+          if (-not $port) { Get-ChildItem -Recurse "$env:RADION_DESKTOP_ROOT\logs" | Get-Content -Tail 80; throw 'Radion did not start' }
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep 2
+            try { $ok = (Invoke-WebRequest "http://127.0.0.1:$port/healthz" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 } catch {}
+          }
+          if (-not $ok) { Get-ChildItem -Recurse "$env:RADION_DESKTOP_ROOT\logs" | Get-Content -Tail 80; throw 'healthz never answered' }
+          Write-Host "Radion is up on port $port"
+          & $py -I -m radion phantom --out C:\ph
+          if ($LASTEXITCODE -ne 0) { throw 'phantom failed' }
+          Compress-Archive -Path C:\ph\* -DestinationPath C:\ph.zip
+          & $py -I tools\desktop_smoke.py "http://127.0.0.1:$port" C:\ph.zip
+          $code = $LASTEXITCODE
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          Get-Process Radion, python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          if ($code -ne 0) { Get-ChildItem -Recurse "$env:RADION_DESKTOP_ROOT\logs" | Get-Content -Tail 80; throw 'smoke test failed' }
+      - name: Package details
+        shell: pwsh
+        run: Get-ChildItem $env:OUT -Filter *.msix | ForEach-Object { "$($_.Name) $($_.Length) bytes $((Get-FileHash $_.FullName).Hash)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radion-msix
+          path: C:\rmx\Radion-*.msix
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
