@@ -132,7 +132,7 @@ class LungDensityAdapter(BaseAdapter):
             return empty_result(f"volume has only {n_slices} slices")
 
         voxel_mm3 = ctx.voxel_volume_mm3
-        mask = segment_lungs(volume, voxel_mm3)
+        mask = segment_lungs(volume, voxel_mm3, ctx.geometry)
         warnings = list(mask.warnings)
 
         left_ml = mask.voxels_left * voxel_mm3 / 1000.0

@@ -396,9 +396,18 @@ class _StepRecorder:
         self.ledger.save_run(self.run)
 
 
-def _crop_side_mm(diameter_mm: float) -> tuple[float, float]:
-    side = min(120.0, max(60.0, diameter_mm * 3.2))
+def _crop_side_mm(diameter_mm: float, long_mm: float = 0.0) -> tuple[float, float]:
+    """Context around a small lesion; never narrower than its long axis plus a margin."""
+    side = max(min(120.0, max(60.0, diameter_mm * 3.2)), long_mm * 1.25)
     return (round(side, 1), round(side, 1))
+
+
+def _onto_slice_plane(geometry, point, slice_index: int) -> list[float]:
+    """The patient point moved along the slice normal onto slice ``slice_index``."""
+    n = geometry.normal
+    plane = geometry.voxel_to_patient(0.0, 0.0, float(slice_index))
+    offset = sum((float(point[a]) - (plane.x, plane.y, plane.z)[a]) * n[a] for a in range(3))
+    return [round(float(point[a]) - offset * n[a], 4) for a in range(3)]
 
 
 def _run_scripted_steps(
@@ -515,16 +524,18 @@ def _run_scripted_steps(
             if isinstance(bi_meas.get("slice_index"), int):
                 slice_idx = int(bi_meas["slice_index"])
             slice_idx = max(0, min(slices - 1, slice_idx))
-            # The crop is centred on the mask's centroid, moved onto that slice.
-            cv = mask_meas["centroid_voxel"]
-            on_slice = target.geometry.voxel_to_patient(float(cv[2]), float(cv[1]), float(slice_idx))
-            view_center = [float(on_slice.x), float(on_slice.y), float(on_slice.z)]
+            # The crop is centred on the mask's centroid, projected onto that
+            # slice's plane in patient space (works whatever series the mask is on).
+            view_center = _onto_slice_plane(target.geometry, centroid, slice_idx)
             crop = recorder.call(
                 "render_view",
                 study_uid=study_uid,
                 slice_index=slice_idx,
                 center_mm=view_center,
-                size_mm=list(_crop_side_mm(float(mask_meas["equivalent_diameter_mm"]))),
+                size_mm=list(_crop_side_mm(
+                    float(mask_meas["equivalent_diameter_mm"]),
+                    float(bi_meas.get("long_mm") or 0.0),
+                )),
                 window="lung" if modality == "CT" else "auto",
                 overlay_observation=primary_obs_id,
                 marks_mm=[view_center],
@@ -576,8 +587,10 @@ def _run_scripted_steps(
                 {
                     "section": "impression",
                     "text": (
-                        f"{concept.get('display', 'Finding')}: {eq_d:.1f} mm equivalent diameter "
-                        f"on slice {slice_idx}."
+                        f"{concept.get('display', 'Finding')}: "
+                        + (f"{float(bi_meas['long_mm']):.1f} x {float(bi_meas['short_mm']):.1f} mm "
+                           f"(slice {slice_idx}); " if "long_mm" in bi_meas else f"slice {slice_idx}; ")
+                        + f"volume-equivalent diameter {eq_d:.1f} mm."
                     ),
                     "evidence_refs": [finding["id"], primary_obs_id],
                     "view_refs": [crop_view_id] if crop_view_id else overview_views[:1],

@@ -381,7 +381,13 @@ def refuse_sizes_without_spacing(measurements: list[tuple[str, dict]], geometry)
     """No pixel spacing, no millimetres: a size measured in pixels must not leave as mm."""
     if getattr(geometry, "spacing_known", True):
         return
-    sized = [mid for mid, m in measurements if str(m.get("kind") or "") in SIZE_KINDS]
+    length_units = {"mm", "mm2", "mm3", "cm", "cm2", "cm3", "mL"}
+    sized = [
+        mid
+        for mid, m in measurements
+        if str(m.get("kind") or "") in SIZE_KINDS
+        or (m.get("kind") == "calculation" and str(m.get("unit") or "") in length_units)
+    ]
     if sized:
         raise ServiceError(
             f"{', '.join(sized)} measured a size on a series without pixel spacing. Its value is "

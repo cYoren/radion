@@ -127,7 +127,7 @@ class NoduleBlobAdapter(BaseAdapter):
 
         spacing = spacing_tuple(ctx.geometry)
         voxel_mm3 = ctx.voxel_volume_mm3
-        lungs = segment_lungs(volume, voxel_mm3)
+        lungs = segment_lungs(volume, voxel_mm3, ctx.geometry)
         lung_region = ndimage.binary_fill_holes(lungs.combined)
         if not lung_region.any():
             return ToolResult(

@@ -311,6 +311,32 @@ def test_reading_room_end_to_end_upload_run_sse_correct_and_report(rr_client, ph
     # Every crop the agent renders sits on the slice it names (the slice the
     # in-plane diameters were measured on), so no render is refused.
     assert "off slice" not in sse_res.text
+    # A finding names the slice its in-plane diameters were measured on, and its
+    # crop is rendered on that same slice.
+    import json as _json
+    import re as _re
+
+    calls = [
+        _json.loads(line[len("data: "):])
+        for line in sse_res.text.splitlines()
+        if line.startswith("data: ") and '"tool"' in line
+    ]
+    last_bi = None
+    last_view = None
+    checked = 0
+    for call in calls:
+        result = call.get("result") or {}
+        if call.get("tool") == "measure_bidimensional" and isinstance(result.get("slice_index"), int):
+            last_bi = result["slice_index"]
+        elif call.get("tool") == "render_view" and isinstance(result.get("slice_index"), int):
+            last_view = result["slice_index"]
+        elif call.get("tool") == "propose_finding" and last_bi is not None:
+            named = _re.search(r"on slice (\d+)", str((call.get("args") or {}).get("text") or ""))
+            if named:
+                assert int(named.group(1)) == last_bi == last_view, call.get("args")
+                checked += 1
+            last_bi = None
+    assert checked >= 1
 
     # 4. Radiologist uses the hand instrument palette on the same study
     dist_res = rr_client.post(

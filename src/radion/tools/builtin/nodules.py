@@ -128,7 +128,7 @@ class NoduleCandidateAdapter(BaseAdapter):
             ctx.geometry.row_spacing_mm,
             ctx.geometry.col_spacing_mm,
         )
-        lungs = segment_lungs(volume, voxel_mm3)
+        lungs = segment_lungs(volume, voxel_mm3, ctx.geometry)
         lung = lungs.combined
         if lung.sum() == 0:
             return ToolResult(observations=[], warnings=list(lungs.warnings), skipped_reason="lung mask is empty")

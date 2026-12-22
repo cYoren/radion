@@ -65,7 +65,7 @@ def body_mask(volume: np.ndarray) -> np.ndarray:
     return ndimage.binary_fill_holes(padded)[1:-1]
 
 
-def segment_lungs(volume: np.ndarray, voxel_volume_mm3: float) -> LungMask:
+def segment_lungs(volume: np.ndarray, voxel_volume_mm3: float, geometry=None) -> LungMask:
     warnings: list[str] = []
     body = body_mask(volume)
     candidate = (volume < LUNG_HU) & body
@@ -97,11 +97,14 @@ def segment_lungs(volume: np.ndarray, voxel_volume_mm3: float) -> LungMask:
     if len(components) == 2:
         # Laterality from patient-space X: DICOM LPS has +x to the patient's left.
         centres = [ndimage.center_of_mass(comp) for comp in components]
-        left_index = 1 if _x_of(components[0], centres[0]) < _x_of(components[1], centres[1]) else 0
-        # Column index increases with +x only if row_cosine x is positive; with
-        # standard axial IOP (1,0,0,0,1,0) it does. We compare centres, not raw
-        # indices, so the mapping is monotonic either way; the caller validates
-        # the final laterality against patient coordinates.
+        if geometry is not None:
+            # Patient-space x of each centre (centre_of_mass is (k, j, i)), so a
+            # prone or flipped series keeps the right labels.
+            xs = [geometry.voxel_to_patient(c[2], c[1], c[0]).x for c in centres]
+        else:
+            # Column means stand in for patient x only with standard axial IOP.
+            xs = [_x_of(components[0], centres[0]), _x_of(components[1], centres[1])]
+        left_index = 1 if xs[0] < xs[1] else 0
         left = components[left_index]
         right = components[1 - left_index]
     elif len(components) == 1:

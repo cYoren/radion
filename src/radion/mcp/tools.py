@@ -106,8 +106,8 @@ def _spacing_check(target: HarnessTarget) -> None:
     ) < 1e-9):
         raise ToolRefusal(
             "no_spacing",
-            "This series has no pixel spacing, so no length can be reported. Sizes from "
-            "the pixels are in pixel units, not millimetres.",
+            "This series has no pixel spacing, so no length in millimetres can be reported. "
+            "Ratios and angles still work.",
             missing=("PixelSpacing", "ImagerPixelSpacing"),
             try_tools=("render_view", "measure_ratio"),
         )
