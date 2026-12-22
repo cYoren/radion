@@ -1,16 +1,76 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 let runtime: ChildProcessWithoutNullStreams | undefined;
 let quitting = false;
+let splash: BrowserWindow | undefined;
+
+// Where the runtime's logs really are. A Microsoft Store (MSIX) install
+// redirects %LOCALAPPDATA% writes into the package's own LocalCache folder,
+// so the plain path would point users at a folder that does not exist.
+function logDirectory(): string {
+  const local = process.env.LOCALAPPDATA || app.getPath("appData");
+  if (process.env.RADION_DESKTOP_ROOT) return join(process.env.RADION_DESKTOP_ROOT, "logs");
+  if (process.platform === "win32" && process.windowsStore) {
+    // Install folder: ...\WindowsApps\<Name>_<version>_<arch>__<publisherId>\
+    const installDir = basename(dirname(process.execPath));
+    const match = /^([^_]+)_[^_]+_[^_]*__([a-z0-9]+)$/i.exec(installDir);
+    if (match) return join(local, "Packages", `${match[1]}_${match[2]}`, "LocalCache", "Local", "radion", "logs");
+  }
+  return join(local, "radion", "logs");
+}
+
+// Shown at once, so the first start (database set-up can take a minute) never
+// looks like nothing happened. Plain HTML, no scripts, no network.
+function showSplash() {
+  const html = `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>
+html,body{margin:0;height:100%;background:#0b0d10;color:#e6e8eb;font:15px "Segoe UI",system-ui,sans-serif;-webkit-user-select:none}
+main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;-webkit-app-region:drag}
+h1{margin:0;font-size:30px;font-weight:600;letter-spacing:.5px}
+p{margin:0;color:#9aa3ad;text-align:center;max-width:380px;line-height:1.45}
+.bar{width:180px;height:3px;border-radius:2px;background:#1f242b;overflow:hidden}
+.bar i{display:block;width:40%;height:100%;background:#5b8def;animation:run 1.2s ease-in-out infinite}
+@keyframes run{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+small{position:fixed;bottom:16px;color:#6b737c;font-size:12px}
+</style></head><body><main><h1>Radion</h1><div class="bar"><i></i></div>
+<p>Starting the local runtime. The first start sets up a database on this computer and can take a minute.</p>
+<small>For research use only. Not a medical device.</small></main></body></html>`;
+  splash = new BrowserWindow({
+    width: 520,
+    height: 320,
+    frame: false,
+    resizable: false,
+    show: false,
+    center: true,
+    backgroundColor: "#0b0d10",
+    icon: join(__dirname, "..", "assets", "icon.png"),
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, javascript: false },
+  });
+  splash.once("ready-to-show", () => splash?.show());
+  splash.on("closed", () => {
+    splash = undefined;
+  });
+  void splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+}
+
+function closeSplash() {
+  if (splash && !splash.isDestroyed()) splash.destroy();
+  splash = undefined;
+}
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 app.on("second-instance", () => {
-  const [window] = BrowserWindow.getAllWindows();
-  if (!window) return;
+  const [window] = BrowserWindow.getAllWindows().filter((candidate) => candidate !== splash);
+  if (!window) {
+    splash?.show();
+    splash?.focus();
+    return;
+  }
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
@@ -20,7 +80,6 @@ app.on("second-instance", () => {
 
 function startRuntime(): Promise<URL> {
   const bundle = process.env.RADION_BUNDLE_DIR || join(process.resourcesPath, "runtime");
-  const dataRoot = process.env.RADION_DESKTOP_ROOT || join(process.env.LOCALAPPDATA || app.getPath("appData"), "radion");
   const python = process.platform === "win32" ? "python/python.exe" : "python/bin/python3";
   const args = ["-I", "-m", "radion.desktop", "--no-browser", "--supervised"];
   const demoData = process.env.RADION_DEMO_DATA_DIR || join(process.resourcesPath, "demo-data");
@@ -42,7 +101,7 @@ function startRuntime(): Promise<URL> {
   child.stderr.resume();
   child.once("close", () => {
     runtime = undefined;
-    if (quitting || BrowserWindow.getAllWindows().length) app.quit();
+    if (quitting || BrowserWindow.getAllWindows().some((window) => window !== splash)) app.quit();
   });
   return new Promise((resolve, reject) => {
     const lines = createInterface({ input: child.stdout });
@@ -50,7 +109,7 @@ function startRuntime(): Promise<URL> {
       clearTimeout(timer);
       lines.close();
     };
-    const logPath = join(dataRoot, "logs");
+    const logPath = logDirectory();
     const timer = setTimeout(() => {
       stopListening();
       reject(new Error(`The local runtime did not become ready. See ${logPath} for startup logs.`));
@@ -72,9 +131,11 @@ function startRuntime(): Promise<URL> {
 }
 
 async function createWindow() {
+  showSplash();
   const home = await startRuntime();
   if (quitting) return;
   const window = new BrowserWindow({
+    show: false,
     width: 1440,
     height: 920,
     minWidth: 1024,
@@ -105,7 +166,13 @@ async function createWindow() {
     preview.webContents.on("will-redirect", allowLocalNavigation);
     preview.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   });
+  window.once("ready-to-show", () => {
+    window.show();
+    closeSplash();
+  });
   await window.loadURL(home.href);
+  if (!window.isVisible()) window.show();
+  closeSplash();
 }
 
 ipcMain.on("window:minimize", (event) => {
@@ -134,7 +201,19 @@ app.whenReady().then(async () => {
   try {
     await createWindow();
   } catch (error) {
-    if (!quitting) dialog.showErrorBox("Radion failed to start", String(error));
+    closeSplash();
+    if (!quitting) {
+      const { response } = await dialog.showMessageBox({
+        type: "error",
+        title: "Radion failed to start",
+        message: "Radion failed to start",
+        detail: String(error instanceof Error ? error.message : error),
+        buttons: ["Open log folder", "Close"],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      if (response === 0) await shell.openPath(logDirectory());
+    }
     app.quit();
   }
 });
