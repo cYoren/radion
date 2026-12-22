@@ -29,7 +29,7 @@
     <Application Id="Radion" Executable="Radion.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Radion"
-        Description="Research instruments for measuring medical images. Not a medical device."
+        Description="Research instruments for measuring medical images. For research use only; not a medical device."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

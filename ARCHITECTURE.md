@@ -23,7 +23,7 @@ compiler supplies geometry, ingest and optional hints to that layer. The
 direction, the build order and what exists of the harness are in
 [docs/AGENT-HARNESS-BRIEF.md](docs/AGENT-HARNESS-BRIEF.md).
 
-It is decision support for research. It is not a diagnostic device, and nothing
+It is a research tool. It is not a medical device or a diagnostic device, and nothing
 in the data model lets you forget that: the disclaimer is a field on the report,
 grades are computed rather than asserted, and uncalibrated scores can never be
 rendered as probabilities.

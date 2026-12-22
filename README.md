@@ -8,9 +8,9 @@ Radion provides tools for viewing, measuring and segmenting images over MCP. A b
 
 Agents start with [AGENTS.md](AGENTS.md) and the [active documentation index](docs/README.md). Product work order is in [ROADMAP](ROADMAP.md), design principles in [harness brief](docs/AGENT-HARNESS-BRIEF.md), and the target tool set in [tool catalogue](docs/TOOL-CATALOGUE.md).
 
-> **Research and decision support only.** Not a medical device. Every report
-> carries the disclaimer as a field, not a footnote. Nothing here has been
-> clinically validated.
+> **For research use only.** Not a medical device. Not for diagnosis or patient
+> management. Every report carries the disclaimer as a field, not a footnote.
+> Nothing here has been clinically validated.
 
 ---
 

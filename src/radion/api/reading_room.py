@@ -556,7 +556,7 @@ def build_study_report_draft(
         "title": tpl["title"],
         "review_note": tpl["review_note"],
         "disclaimer": (
-            "Research and decision support only — preliminary draft requiring named physician review."
+            "For research use only. Not a medical device. Not for diagnosis or patient management."
         ),
         "counts": counts,
         "sections": rendered_sections,

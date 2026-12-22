@@ -29,7 +29,8 @@ Only when you set it up yourself:
 
 ## Medical data
 
-Radion is for research and decision support only. It is not a medical device.
+Radion is for research use only. It is not a medical device and is not for
+diagnosis or patient management.
 Use de-identified data unless your institution's rules allow otherwise.
 
 ## Removing your data
