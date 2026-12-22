@@ -590,3 +590,32 @@ def test_a_ct_series_written_from_nifti_round_trips_hu_exactly(tmp_path):
     dataset = dcmread(str(written / "slice_0000.dcm"))
     assert dataset.Rows == volume.shape[1]
     assert dataset.Columns == volume.shape[0]
+
+
+def test_no_length_tool_answers_in_millimetres_without_pixel_spacing(phantom_dir, settings):
+    del settings
+    from radion.mcp.tools import ToolRefusal, _spacing_check
+
+    loaded = load_target(DirectorySource(phantom_dir))
+    values = np.zeros((1, 64, 64), dtype=np.float32)
+    for projection in (True, False):
+        target = HarnessTarget(
+            study=loaded.study,
+            series=loaded.series,
+            geometry=_geometry(slices=1, spacing_known=False),
+            instances=("1.2.3",),
+            array=values,
+            projection=projection,
+        )
+        with pytest.raises(ToolRefusal) as refused:
+            _spacing_check(target)
+        assert "pixel" in str(refused.value).lower() or getattr(refused.value, "code", "") == "no_spacing"
+    known = HarnessTarget(
+        study=loaded.study,
+        series=loaded.series,
+        geometry=_geometry(slices=1, spacing_known=True),
+        instances=("1.2.3",),
+        array=values,
+        projection=False,
+    )
+    _spacing_check(known)

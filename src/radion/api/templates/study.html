@@ -470,7 +470,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       <div class="palette-bar" role="toolbar" aria-label="Radiologist hand instruments">
         <div class="vp-group">
           <button type="button" class="tool-btn" data-tool="scroll" aria-pressed="true">Scroll <kbd>Esc</kbd></button>
-          <button type="button" class="tool-btn" data-tool="distance" aria-pressed="false" title="Click 2 points to measure distance in mm">Distance <kbd>D</kbd></button>
+          <button type="button" class="tool-btn" data-tool="distance" aria-pressed="false" title="Click 2 points to measure distance (mm, or px when the image has no pixel spacing)">Distance <kbd>D</kbd></button>
           <button type="button" class="tool-btn" data-tool="bidimensional" aria-pressed="false" title="Click 4 points (2 long axis, 2 perpendicular short axis)">Bidim <kbd>B</kbd></button>
           <button type="button" class="tool-btn" data-tool="angle" aria-pressed="false" title="Click 3 points (arm, vertex, arm)">Angle <kbd>G</kbd></button>
           <button type="button" class="tool-btn" data-tool="cobb" aria-pressed="false" title="Click 4 points (2 endplate lines)">Cobb</button>
@@ -1263,7 +1263,8 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       callTool("segment_region", segPayload).then(function(res){
         vpState.overlayMaskId = res.mask_id;
         vpState.overlayPhase = clickPhase;
-        const txt = res.equivalent_diameter_mm.toFixed(1) + " mm eq · " + res.volume_mm3.toFixed(0) + " mm³";
+        const u = sizeUnit().trim();
+        const txt = res.equivalent_diameter_mm.toFixed(1) + " " + u + " eq · " + res.volume_mm3.toFixed(0) + " " + u + "³";
         recordManualMeasurement(clickPhase, res, txt, sl, [], [c[0].x, c[0].y], null);
         renderFullSlice();
       }).catch(showToolErr);
@@ -1582,11 +1583,11 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
           (r.overlay ? " · with mask overlay" : "");
       }
       case "measure_mask":
-        return "Measured " + Number(r.equivalent_diameter_mm || 0).toFixed(1) + " mm equivalent diameter · " + Number(r.volume_mm3 || 0).toFixed(0) + " mm³";
+        return "Measured " + Number(r.equivalent_diameter_mm || 0).toFixed(1) + sizeUnit() + " equivalent diameter · " + Number(r.volume_mm3 || 0).toFixed(0) + sizeUnit() + "³";
       case "measure_bidimensional":
-        return "Measured " + Number(r.long_mm || 0).toFixed(1) + " × " + Number(r.short_mm || 0).toFixed(1) + " mm on slice " + r.slice_index;
+        return "Measured " + Number(r.long_mm || 0).toFixed(1) + " × " + Number(r.short_mm || 0).toFixed(1) + sizeUnit() + " on slice " + r.slice_index;
       case "measure_distance":
-        return "Measured " + Number(r.mm || 0).toFixed(1) + " mm";
+        return "Measured " + Number(r.mm || 0).toFixed(1) + sizeUnit();
       case "measure_roi":
         return "Mean density " + Number(r.mean || 0).toFixed(1) + " " + (r.unit || "HU") + " (SD " + Number(r.std || 0).toFixed(1) + ")";
       case "propose_finding":

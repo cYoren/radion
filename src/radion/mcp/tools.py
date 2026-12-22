@@ -100,9 +100,10 @@ class StoredMask:
 def _spacing_check(target: HarnessTarget) -> None:
     """No pixel spacing, no millimetres. ADR 0014's rule for the data class."""
     geometry = target.geometry
-    if target.projection and abs(geometry.row_spacing_mm - 1.0) < 1e-9 and abs(
+    unknown = not getattr(geometry, "spacing_known", True)
+    if unknown or (target.projection and abs(geometry.row_spacing_mm - 1.0) < 1e-9 and abs(
         geometry.col_spacing_mm - 1.0
-    ) < 1e-9:
+    ) < 1e-9):
         raise ToolRefusal(
             "no_spacing",
             "This series has no pixel spacing, so no length can be reported. Sizes from "
@@ -493,6 +494,7 @@ class HarnessTools:
 
     def measure_mask(self, study_uid: str, observation_id: str) -> Measured:
         self.session.guard(study_uid)
+        _spacing_check(self._target_for(study_uid))
         return self._remember(
             study_uid, self.session.mask_for_observation(study_uid, observation_id)
         )
