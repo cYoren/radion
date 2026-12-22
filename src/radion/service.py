@@ -374,6 +374,22 @@ def refuse_off_phase(measurements: list[tuple[str, dict]]) -> None:
         )
 
 
+SIZE_KINDS = ("distance", "bidimensional", "mask", "area")
+
+
+def refuse_sizes_without_spacing(measurements: list[tuple[str, dict]], geometry) -> None:
+    """No pixel spacing, no millimetres: a size measured in pixels must not leave as mm."""
+    if getattr(geometry, "spacing_known", True):
+        return
+    sized = [mid for mid, m in measurements if str(m.get("kind") or "") in SIZE_KINDS]
+    if sized:
+        raise ServiceError(
+            f"{', '.join(sized)} measured a size on a series without pixel spacing. Its value is "
+            "in pixels, and DICOM SR would record it as millimetres. Keep it in the reading room, "
+            "or export only angles, ratios and density readings."
+        )
+
+
 def _session_annotation_bundle(
     *,
     study_context,
@@ -754,6 +770,7 @@ def annotations_for(
             raise ServiceError("the study has no volumetric primary series to reference")
         loaded_vol = loaded_study.volumes[primary.series_uid]
         refuse_off_phase(req_meas)
+        refuse_sizes_without_spacing(req_meas, loaded_vol.geometry)
         bundle = _session_annotation_bundle(
             study_context=study_context,
             loaded_volume=loaded_vol,

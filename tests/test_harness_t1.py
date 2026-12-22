@@ -619,3 +619,20 @@ def test_no_length_tool_answers_in_millimetres_without_pixel_spacing(phantom_dir
         projection=False,
     )
     _spacing_check(known)
+
+
+def test_session_export_refuses_a_size_without_pixel_spacing():
+    from radion.service import ServiceError, refuse_sizes_without_spacing
+
+    unknown = _geometry(slices=4, spacing_known=False)
+    known = _geometry(slices=4, spacing_known=True)
+    sized = [("m1", {"kind": "distance", "mm": 12.0}), ("m2", {"kind": "angle", "degrees": 30.0})]
+    with pytest.raises(ServiceError, match="pixel spacing") as refused:
+        refuse_sizes_without_spacing(sized, unknown)
+    assert "m1" in str(refused.value) and "m2" not in str(refused.value)
+    # angles, ratios and density readings carry no length unit and still export
+    refuse_sizes_without_spacing([("m2", {"kind": "angle", "degrees": 30.0}), ("m3", {"kind": "roi", "mean": 40.0})], unknown)
+    refuse_sizes_without_spacing(sized, known)
+    for kind in ("bidimensional", "mask", "area"):
+        with pytest.raises(ServiceError):
+            refuse_sizes_without_spacing([("m4", {"kind": kind})], unknown)
