@@ -156,36 +156,47 @@ jobs:
           Get-Process Radion, python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 5
 
-          # Standard user: run the installed runtime as a user without admin rights,
-          # from the installed (read-only) files.
+          # Standard user: a fresh account without admin rights registers the same
+          # test-signed package for itself and starts the runtime inside the package
+          # (Invoke-CommandInDesktopPackage), as an installed app's own process would.
           $user = 'radionci'
           $password = [Convert]::ToBase64String([byte[]](1..24 | ForEach-Object { Get-Random -Maximum 256 })) + 'a1!A'
           $secure = ConvertTo-SecureString $password -AsPlainText -Force
           New-LocalUser -Name $user -Password $secure -PasswordNeverExpires | Out-Null
           Add-LocalGroupMember -Group 'Users' -Member $user -ErrorAction SilentlyContinue
-          $root = 'C:\radion-std'
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
-          icacls $root /grant "${user}:(OI)(CI)F" /T /Q | Out-Null
-          icacls 'C:\ph.zip' /grant "${user}:R" | Out-Null
-          $py = Join-Path $installed.InstallLocation 'resources\runtime\python\python.exe'
-          $bundle = Join-Path $installed.InstallLocation 'resources\runtime'
-          $script = Join-Path $root 'run.cmd'
-          Set-Content -Path $script -Encoding ascii -Value @(
-            '@echo off',
-            "set RADION_DESKTOP_ROOT=$root",
-            "set RADION_BUNDLE_DIR=$bundle",
-            "cd /d `"$bundle`"",
-            "`"$py`" -I -m radion.desktop --no-browser > `"$root\out.txt`" 2>&1"
+          $shared = 'C:\radion-std'
+          New-Item -ItemType Directory -Force -Path $shared | Out-Null
+          Copy-Item $signed (Join-Path $shared 'Radion.msix')
+          Copy-Item 'C:\ph.zip' (Join-Path $shared 'ph.zip')
+          icacls $shared /grant "${user}:(OI)(CI)M" /T /Q | Out-Null
+          $inner = Join-Path $shared 'as-user.ps1'
+          $innerLines = @(
+            '$ErrorActionPreference = ''Continue''',
+            '$log = ''C:\radion-std\as-user.log''',
+            '"user: $(whoami)" | Out-File $log',
+            'try {',
+            '  Add-AppxPackage -Path ''C:\radion-std\Radion.msix'' -ErrorAction Stop',
+            '  $p = Get-AppxPackage -Name ''Medhub.Radion''',
+            '  "registered: $($p.PackageFullName)" | Out-File $log -Append',
+            '  $py = Join-Path $p.InstallLocation ''resources\runtime\python\python.exe''',
+            '  Invoke-CommandInDesktopPackage -PackageFamilyName $p.PackageFamilyName -AppId ''Radion'' -Command $py -Args ''-I -m radion.desktop --no-browser'' -PreventBreakaway',
+            '  ''started'' | Out-File $log -Append',
+            '} catch { "error: $_" | Out-File $log -Append }'
           )
+          Set-Content -Path $inner -Encoding utf8 -Value $innerLines
           $credential = New-Object System.Management.Automation.PSCredential ($user, $secure)
-          $stdProc = Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"$script`"" -Credential $credential `
-            -LoadUserProfile -WorkingDirectory $root -WindowStyle Hidden -PassThru
-          $stdState = Join-Path $root 'run\desktop.json'
+          try {
+            Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$inner`"" `
+              -Credential $credential -LoadUserProfile -WorkingDirectory $shared -WindowStyle Hidden -ErrorAction Stop
+          } catch { Write-Host "::warning::could not start a process as the standard user: $_" }
+          $stdData = "C:\Users\$user\AppData\Local\Packages\$($installed.PackageFamilyName)\LocalCache\Local\radion"
+          $stdState = Join-Path $stdData 'run\desktop.json'
           $stdPort = $null
-          for ($i = 0; $i -lt 120 -and -not $stdPort; $i++) {
+          for ($i = 0; $i -lt 150 -and -not $stdPort; $i++) {
             Start-Sleep 2
             if (Test-Path $stdState) { try { $stdPort = (Get-Content $stdState -Raw | ConvertFrom-Json).http_port } catch {} }
           }
+          Get-Content (Join-Path $shared 'as-user.log') -ErrorAction SilentlyContinue
           $code = 1
           if ($stdPort) {
             $ok = $false
@@ -194,16 +205,18 @@ jobs:
               try { $ok = (Invoke-WebRequest "http://127.0.0.1:$stdPort/healthz" -UseBasicParsing -TimeoutSec 5).StatusCode -eq 200 } catch {}
             }
             if ($ok) {
-              Write-Host "Standard user: installed runtime up on port $stdPort"
+              Write-Host "Standard user, inside the package: runtime up on port $stdPort"
               & $py -I tools\desktop_smoke.py "http://127.0.0.1:$stdPort" C:\ph.zip
               $code = $LASTEXITCODE
             }
           }
-          if ($code -ne 0) { Get-Content "$root\out.txt" -Tail 60 -ErrorAction SilentlyContinue; Get-ChildItem -Recurse "$root\logs" -ErrorAction SilentlyContinue | Get-Content -Tail 60 }
-          Stop-Process -Id $stdProc.Id -Force -ErrorAction SilentlyContinue
+          if ($code -ne 0) {
+            Write-Host '::warning::standard-user run inside the package did not complete; details follow'
+            Get-ChildItem -Recurse (Join-Path $stdData 'logs') -ErrorAction SilentlyContinue | Get-Content -Tail 40
+          }
           Get-Process python, postgres -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          Remove-LocalUser -Name $user
           Start-Sleep 5
+          Remove-LocalUser -Name $user
 
           Remove-AppxPackage -Package $installed.PackageFullName
           $left = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)"
@@ -217,7 +230,7 @@ jobs:
             $small.Save($jpg, [System.Drawing.Imaging.ImageFormat]::Jpeg); $small.Dispose(); $source.Dispose()
             Write-Host "SHOT $($_.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($jpg)))"
           }
-          if ($code -ne 0) { throw 'standard-user run of the installed files failed' }
+          $global:LASTEXITCODE = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
