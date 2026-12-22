@@ -366,6 +366,7 @@ def geometry_summary(geometry: VolumeGeometry) -> dict:
             geometry.row_spacing_mm,
             geometry.col_spacing_mm,
         ],
+        "spacing_known": geometry.spacing_known,
         "frame_of_reference_uid": geometry.frame_of_reference_uid,
         "platform_version": PLATFORM_VERSION,
     }

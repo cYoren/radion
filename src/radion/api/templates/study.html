@@ -976,7 +976,8 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       phaseLabel.textContent = "Time " + (shownPhase + 1) + " / " + vpState.nPhases + phaseOffsetText(shownPhase);
       phaseSlider.value = String(shownPhase);
       hudLeft.textContent = view.projection
-        ? ("PROJECTION" + (view.scale_bar_mm ? (" · scale " + view.scale_bar_mm + " mm") : ""))
+        ? ("PROJECTION" + (view.spacing_known === false ? " · no pixel spacing, sizes in px" :
+            (view.scale_bar_mm ? (" · scale " + view.scale_bar_mm + " mm") : "")))
         : ((view.plane || "axial").toUpperCase() +
           (vpState.nPhases > 1 ? (" · t" + (shownPhase + 1) + "/" + vpState.nPhases + phaseOffsetText(shownPhase)) : "") +
           (view.slab ? (" · MIP " + view.slab.thickness_mm + " mm") : "") +
@@ -1197,7 +1198,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         p1: pt(c[0]), p2: pt(c[1]), frame: frame, view_id: viewId, series_uid: seriesUid
       })
         .then(function(res){
-          const txt = res.mm.toFixed(1) + " mm";
+          const txt = res.mm.toFixed(1) + sizeUnit();
           recordManualMeasurement(clickPhase, res, txt, sl, [[[c[0].x, c[0].y], [c[1].x, c[1].y]]], [c[1].x, c[1].y], null);
         }).catch(showToolErr);
     } else if (t === "bidimensional" && c.length === 4) {
@@ -1206,7 +1207,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         points: [pt(c[0]), pt(c[1]), pt(c[2]), pt(c[3])],
         frame: frame, view_id: viewId, series_uid: seriesUid
       }).then(function(res){
-        const txt = res.long_mm.toFixed(1) + " × " + res.short_mm.toFixed(1) + " mm";
+        const txt = res.long_mm.toFixed(1) + " × " + res.short_mm.toFixed(1) + sizeUnit();
         recordManualMeasurement(clickPhase, res, txt, sl, [[[c[0].x, c[0].y], [c[1].x, c[1].y]], [[c[2].x, c[2].y], [c[3].x, c[3].y]]], [c[1].x, c[1].y], null);
       }).catch(showToolErr);
     } else if (t === "angle" && c.length === 3) {
@@ -1272,6 +1273,11 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     vpState.clicks = [];
     drawSvgOverlay();
     paletteReadout.textContent = "Instrument refused: " + err.message;
+  }
+
+  // Without pixel spacing the runtime assumes 1 mm/px, so the number is a pixel count.
+  function sizeUnit() {
+    return (vpState.currentView && vpState.currentView.spacing_known === false) ? " px" : " mm";
   }
 
   function recordManualMeasurement(phase, res, summaryText, sliceIndex, lines, anchor, circle) {
@@ -1549,7 +1555,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     const labels = {
       get_study: "Study details", get_acquisition: "Acquisition", check_quality: "Image quality",
       render_view: "View image", get_evidence: "Analysis findings", draft_report: "Draft report",
-      propose_finding: "Propose finding", measure_mask: "Measure lesion", measure_bidimensional: "Measure lesion",
+      propose_finding: "Propose finding", measure_mask: "Measure region", measure_bidimensional: "Measure region",
       measure_distance: "Measure distance", measure_roi: "Measure density", segment_region: "Segment region",
       segment_threshold: "Segment region", list_studies: "List studies",
     };

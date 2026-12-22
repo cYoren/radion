@@ -141,6 +141,9 @@ class VolumeGeometry:
     slice_spacing_mm: float
     orientation: tuple[float, float, float, float, float, float]
     origin: tuple[float, float, float]
+    # False when the source carried no pixel spacing and 1 mm/px was assumed:
+    # sizes are then in pixels, and nothing may draw a millimetre scale.
+    spacing_known: bool = True
 
     def __post_init__(self) -> None:
         if self.rows <= 0 or self.cols <= 0 or self.slices <= 0:

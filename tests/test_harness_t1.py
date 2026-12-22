@@ -177,6 +177,27 @@ def test_a_profile_on_a_projection_reports_values_not_hu(phantom_dir, settings):
     assert profile.maximum == pytest.approx(200.0, rel=0.2)
 
 
+def test_a_projection_without_pixel_spacing_gets_no_millimetre_scale(phantom_dir, settings, tmp_path):
+    del settings
+    from radion.harness.render import ViewRequest, render
+
+    loaded = load_target(DirectorySource(phantom_dir))
+    values = np.zeros((1, 64, 64), dtype=np.float32)
+    values[0, 20:40, 20:40] = 200.0
+    for known in (True, False):
+        target = HarnessTarget(
+            study=loaded.study,
+            series=loaded.series,
+            geometry=_geometry(slices=1, spacing_known=known),
+            instances=("1.2.3",),
+            array=values,
+            projection=True,
+        )
+        view = render(target, ViewRequest(scale_bar=True), tmp_path)
+        assert view.spacing_known is known
+        assert (view.scale_bar_mm is not None) is known
+
+
 def test_a_profile_needs_two_distinct_points(target):
     with pytest.raises(HarnessError, match="distinct"):
         quantify.profile(target, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))

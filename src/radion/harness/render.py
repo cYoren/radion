@@ -137,6 +137,9 @@ class ViewDescriptor(BaseModel):
     height_px: int
     window: dict = Field(description="mode/preset/center/width actually applied")
     scale_bar_mm: float | None = None
+    spacing_known: bool = Field(
+        default=True, description="false when no pixel spacing was found; sizes are then in pixels"
+    )
     overlay: bool = False
     overlay_artifact_id: str | None = None
     overlay_label: str | None = None
@@ -771,7 +774,7 @@ def render(
         )
 
     bar_mm = None
-    if request.scale_bar and not tiles:
+    if request.scale_bar and not tiles and target.geometry.spacing_known:
         bar_mm = _draw_scale_bar(image, mm_per_px, crop_width_mm)
 
     buffer = io.BytesIO()
@@ -818,6 +821,7 @@ def render(
         height_px=image.height,
         window=applied,
         scale_bar_mm=bar_mm,
+        spacing_known=target.geometry.spacing_known,
         overlay=overlay_mask is not None and bool(np.asarray(overlay_mask).any()),
         overlay_artifact_id=overlay_artifact_id or None,
         overlay_label=overlay_label or None,

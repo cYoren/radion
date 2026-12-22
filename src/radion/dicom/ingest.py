@@ -683,7 +683,8 @@ def load_projection(source: StudySource, series: SeriesMeta) -> Volume:
         warnings.append("MONOCHROME1 image inverted to MONOCHROME2 convention")
 
     spacing = getattr(ds, "PixelSpacing", None) or getattr(ds, "ImagerPixelSpacing", None)
-    if spacing is not None and len(spacing) == 2:
+    spacing_known = spacing is not None and len(spacing) == 2
+    if spacing_known:
         row_spacing, col_spacing = float(spacing[0]), float(spacing[1])
     else:
         row_spacing = col_spacing = 1.0
@@ -702,6 +703,7 @@ def load_projection(source: StudySource, series: SeriesMeta) -> Volume:
         slice_spacing_mm=1.0,
         orientation=(1.0, 0.0, 0.0, 0.0, 1.0, 0.0),
         origin=(0.0, 0.0, 0.0),
+        spacing_known=spacing_known,
     )
     return Volume(
         array=pixels[np.newaxis],

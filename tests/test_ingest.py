@@ -248,6 +248,8 @@ def test_imported_raster_becomes_a_frontal_projection_without_identifiers(tmp_pa
     assert classification.is_projection is True
     volume = next(iter(bundle.volumes.values()))
     assert volume.array.shape == (1, 96, 80)
+    # A plain image has no pixel spacing: sizes are pixels, and no mm scale may be drawn.
+    assert volume.geometry.spacing_known is False
 
     import pydicom
 
