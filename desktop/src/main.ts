@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -212,7 +212,21 @@ app.whenReady().then(async () => {
         defaultId: 1,
         cancelId: 1,
       });
-      if (response === 0) await shell.openPath(logDirectory());
+      if (response === 0) {
+        const folder = logDirectory();
+        // The runtime may have failed before it wrote its first log.
+        try { mkdirSync(folder, { recursive: true }); } catch { /* shown below if it cannot open */ }
+        const problem = await shell.openPath(folder);
+        if (problem) {
+          await dialog.showMessageBox({
+            type: "info",
+            title: "Radion log folder",
+            message: "The log folder could not be opened.",
+            detail: folder,
+            buttons: ["Close"],
+          });
+        }
+      }
     }
     app.quit();
   }

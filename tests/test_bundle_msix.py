@@ -42,5 +42,29 @@ def test_manifest_assets_exist() -> None:
         assert f"Assets\\{name}.png" in manifest
         assert (assets / f"{name}.scale-100.png").is_file()
         assert (assets / f"{name}.scale-200.png").is_file()
+    sizes = {"StoreLogo": (50, 50), "Square150x150Logo": (150, 150),
+             "Square44x44Logo": (44, 44), "Wide310x150Logo": (310, 150)}
+    from PIL import Image
+
+    for name, (w, h) in sizes.items():
+        for scale in (100, 125, 150, 200, 400):
+            path = assets / f"{name}.scale-{scale}.png"
+            assert path.is_file(), path.name
+            with Image.open(path) as image:
+                assert image.size == (round(w * scale / 100), round(h * scale / 100)), path.name
     for size in (16, 24, 32, 48, 256):
-        assert (assets / f"Square44x44Logo.targetsize-{size}_altform-unplated.png").is_file()
+        plated = assets / f"Square44x44Logo.targetsize-{size}.png"
+        unplated = assets / f"Square44x44Logo.targetsize-{size}_altform-unplated.png"
+        light = assets / f"Square44x44Logo.altform-lightunplated_targetsize-{size}.png"
+        for path in (plated, unplated, light):
+            assert path.is_file(), path.name
+            with Image.open(path) as image:
+                assert image.size == (size, size), path.name
+        # Unplated means no plate: the corners and most of the area are transparent.
+        if size >= 32:
+            for path in (unplated, light):
+                with Image.open(path) as image:
+                    alpha = image.convert("RGBA").getchannel("A")
+                    assert alpha.getpixel((size // 2, size // 4)) == 0 or sum(alpha.histogram()[:8]) > size * size * 0.5, path.name
+            assert unplated.read_bytes() != plated.read_bytes()
+            assert light.read_bytes() != unplated.read_bytes()
