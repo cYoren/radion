@@ -159,10 +159,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         subject = get_subject(args.agent)
         if args.estimate_cost:
-            print(json.dumps(show_estimate(service, subject, service.pack(pack_id)), indent=2))
+            print(json.dumps(show_estimate(service, subject, service.pack(pack_id), condition=args.condition), indent=2))
             return 0
         out = run_subject(
-            service, subject, pack_id=pack_id, mode=args.mode, allow_spend=args.allow_spend
+            service, subject, pack_id=pack_id, mode=args.mode, allow_spend=args.allow_spend,
+            condition=args.condition,
         )
     except SpendRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
@@ -189,7 +190,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     for message, count in sorted(errors.items(), key=lambda item: -item[1]):
         print(f"  {count} x {message}", file=sys.stderr)
-    rows = service.scorecard(agent_label=label_of(subject), pack_id=pack_id)
+    label = label_of(subject)
+    if subject.paid and args.condition == "alone":
+        label += "@alone"
+    rows = service.scorecard(agent_label=label, pack_id=pack_id)
     if args.json:
         print(json.dumps({"results": [r.__dict__ for r in results], "scorecard": rows}, indent=2, default=str))
         return 0
@@ -380,6 +384,8 @@ def add_bench_parser(sub) -> None:  # noqa: ANN001
         "model:<provider>/<model>, which is paid and guarded",
     )
     p.add_argument("--mode", default="hints", choices=["hints", "no_hints"])
+    p.add_argument("--condition", default="alone", choices=["alone", "instruments"],
+                   help="model subjects only: single image prompt or governed tool loop")
     p.add_argument("--json", action="store_true")
     p.add_argument(
         "--estimate-cost",

@@ -11,8 +11,8 @@ adapter refuses to call the provider unless **both** hold:
 
 Without them the run is a dry run: it prints the plan and the estimate and
 makes no call. An unpriced model (not in ``pricing.yaml``) cannot be estimated
-and therefore cannot run. The live adapter scores scalar and point tasks in
-the alone condition through an OpenAI-compatible vision endpoint.
+and therefore cannot run. Models default to the alone condition. Instruments
+require a separate estimate for the multi-turn protocol.
 """
 
 from __future__ import annotations
@@ -123,23 +123,28 @@ def get_subject(name: str) -> Subject:
 # -- cost estimate and receipt ----------------------------------------------
 
 
-def estimate_cost(subject: Subject, pack: Pack) -> dict:
+def estimate_cost(subject: Subject, pack: Pack, *, condition: str = "alone") -> dict:
     """The dollar upper bound for running ``subject`` over every task of ``pack``."""
     if not subject.paid:
         return {"subject": subject.name, "pack": pack.id, "usd_upper_bound": 0.0, "tasks": len(pack.tasks)}
+    if condition not in ("alone", "instruments"):
+        raise SpendRefused(f"unknown condition: {condition}")
     tokens_in = tokens_out = 0
     for task in pack.tasks:
         budget = task.budget or pack.meta.default_budget
         tokens_in += budget.max_calls * ASSUMED["tokens_in_per_call"]
-        tokens_in += budget.max_images * ASSUMED["tokens_per_image"]
+        # Tool conversations resend previous images with every subsequent request.
+        copies = budget.max_calls if condition == "instruments" else 1
+        tokens_in += copies * budget.max_images * ASSUMED["tokens_per_image"]
         tokens_out += budget.max_calls * ASSUMED["tokens_out_per_call"]
     model = f"{subject.provider}/{subject.model}" if subject.model else None
     bound = pricing.usd(subject.name, model, tokens_in, tokens_out)
     digest = hashlib.sha256(
-        json.dumps([subject.name, pack.digest, sorted(t.id for t in pack.tasks), bound]).encode()
+        json.dumps([subject.name, condition, pack.digest, sorted(t.id for t in pack.tasks), bound]).encode()
     ).hexdigest()[:16]
     return {
         "subject": subject.name,
+        "condition": condition,
         "pack": pack.id,
         "pack_digest": pack.digest,
         "tasks": len(pack.tasks),
@@ -156,9 +161,9 @@ def _receipts_dir(service: BenchService) -> Path:
     return Path(service.settings.work_dir) / "bench-estimates"
 
 
-def show_estimate(service: BenchService, subject: Subject, pack: Pack) -> dict:
+def show_estimate(service: BenchService, subject: Subject, pack: Pack, *, condition: str = "alone") -> dict:
     """What ``--estimate-cost`` does: compute, leave a receipt, return it to print."""
-    estimate = estimate_cost(subject, pack)
+    estimate = estimate_cost(subject, pack, condition=condition)
     if subject.paid and estimate["usd_upper_bound"] is not None:
         directory = _receipts_dir(service)
         directory.mkdir(parents=True, exist_ok=True)
@@ -169,8 +174,8 @@ def show_estimate(service: BenchService, subject: Subject, pack: Pack) -> dict:
     return estimate
 
 
-def _guard(service: BenchService, subject: Subject, pack: Pack, *, allow_spend: bool) -> dict:
-    estimate = estimate_cost(subject, pack)
+def _guard(service: BenchService, subject: Subject, pack: Pack, *, allow_spend: bool, condition: str) -> dict:
+    estimate = estimate_cost(subject, pack, condition=condition)
     if estimate["usd_upper_bound"] is None:
         raise SpendRefused(
             f"{subject.name} has no entry in pricing.yaml, so its cost cannot be estimated and "
@@ -328,7 +333,7 @@ def run_subject(
     *,
     pack_id: str | None = None,
     mode: str = "hints",
-    condition: str = "instruments",
+    condition: str = "alone",
     allow_spend: bool = False,
     dry_run: bool = True,
 ) -> dict:
@@ -336,10 +341,19 @@ def run_subject(
     pack = service.pack(pack_id)
     if subject.paid:
         if dry_run and not allow_spend:
-            return {"dry_run": True, "estimate": estimate_cost(subject, pack), "results": []}
-        _guard(service, subject, pack, allow_spend=allow_spend)
-        results = [_run_live_provider(service, subject, pack, task, mode=mode) for task in pack.tasks]
-        return {"dry_run": False, "estimate": estimate_cost(subject, pack), "results": results}
+            return {"dry_run": True, "estimate": estimate_cost(subject, pack, condition=condition), "results": []}
+        estimate = _guard(service, subject, pack, allow_spend=allow_spend, condition=condition)
+        if condition == "instruments":
+            from .instruments import _run_instruments
+
+            results = [
+                _run_instruments(service, subject, pack, task, mode=mode,
+                                 max_tokens=ASSUMED["tokens_out_per_call"])
+                for task in pack.tasks
+            ]
+        else:
+            results = [_run_live_provider(service, subject, pack, task, mode=mode) for task in pack.tasks]
+        return {"dry_run": False, "estimate": estimate, "results": results}
     if subject.kind == "standin":
         runner, standin_condition = {
             "standin-operator": (OperatorRun, "instruments"),

@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -944,6 +945,56 @@ def _run_llm_loop(
             # A chosen provider that can not be resolved is a refusal with a
             # reason, not a silent fallback to a different model.
             raise RunnerRefused("provider", str(exc)) from exc
+    messages = [
+        {"role": "system", "content": RUNNER_SYSTEM_PROMPT},
+        {"role": "user", "content": _runner_user_content(study_uid, request_text, protocol_body)},
+    ]
+
+    def dispatch(name: str, args: dict) -> tuple[dict, bytes | None]:
+        if name == "list_studies" or args.get("study_uid", study_uid) != study_uid:
+            return {
+                "error": "study_scope_violation",
+                "detail": f"Run is strictly bound to study {study_uid}; cross-study tool calls are refused.",
+            }, None
+        args["study_uid"] = study_uid
+        result = recorder.call(name, **args)
+        path = recorder.last_view_path
+        if (
+            name == "render_view" and "error" not in result and path and path.is_file()
+            and path.stat().st_size <= settings.mcp_image_max_bytes
+        ):
+            return result, path.read_bytes()
+        return result, None
+
+    def before(turn: int) -> float:
+        recorder.check_budget()
+        recorder.record_event("model_turn_started", {"turn": turn})
+        return min(settings.llm_timeout_s, max(5.0, settings.runner_max_seconds - recorder.elapsed()))
+
+    def after(turn: int, usage: dict) -> None:
+        recorder.tokens += int(usage.get("total_tokens") or usage.get("prompt_tokens") or 0)
+        recorder.record_event("model_turn_received", {"turn": turn})
+
+    run_tool_loop(
+        endpoint, messages, _openai_tool_schemas(), max_turns=settings.runner_max_calls,
+        before=before, after=after, dispatch=dispatch, done=lambda: recorder.report is not None,
+    )
+
+
+def run_tool_loop(
+    endpoint: Endpoint,
+    messages: list[dict],
+    tool_schemas: list[dict],
+    *,
+    max_turns: int,
+    before: Callable[[int], float],
+    after: Callable[[int, dict], None],
+    dispatch: Callable[[str, dict], tuple[dict, bytes | None]],
+    done: Callable[[], bool] = lambda: False,
+    temperature: float = 0.1,
+    max_tokens: int | None = None,
+) -> str | None:
+    """Run one conversation. Callers own tool authority, budgets and terminal answers."""
     model = endpoint.model
     base_url = (endpoint.base_url or "").rstrip("/")
     api_key = endpoint.api_key
@@ -961,22 +1012,10 @@ def _run_llm_loop(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    messages: list[dict] = [
-        {"role": "system", "content": RUNNER_SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": _runner_user_content(
-                study_uid, request_text, protocol_body
-            ),
-        },
-    ]
-    tool_schemas = _openai_tool_schemas()
-
-    for turn in range(1, settings.runner_max_calls + 1):
-        recorder.check_budget()
+    for turn in range(1, max_turns + 1):
+        timeout = before(turn)
         # The response can be lost even after the provider has charged for
         # it. Never retry a turn from this record or on HTTP failure.
-        recorder.record_event("model_turn_started", {"turn": turn})
         resp = httpx.post(
             url,
             headers=headers,
@@ -984,45 +1023,41 @@ def _run_llm_loop(
                 "model": model,
                 "messages": messages,
                 "tools": tool_schemas,
-                "temperature": 0.1,
+                "temperature": temperature,
+                **({"max_tokens": max_tokens} if max_tokens is not None else {}),
             },
-            timeout=min(settings.llm_timeout_s, max(5.0, settings.runner_max_seconds - recorder.elapsed())),
+            timeout=timeout,
         )
         resp.raise_for_status()
         body = resp.json()
         usage = body.get("usage") or {}
-        recorder.tokens += int(usage.get("total_tokens") or usage.get("prompt_tokens") or 0)
-        recorder.record_event("model_turn_received", {"turn": turn})
-        message = (body.get("choices") or [{}])[0].get("message") or {}
+        after(turn, usage)
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return None
+        choice = choices[0]
+        if choice.get("finish_reason") in ("length", "content_filter"):
+            return None
+        message = choice.get("message") or {}
         messages.append(message)
 
         tool_calls = message.get("tool_calls") or []
         if not tool_calls:
-            break
+            return message.get("content")
 
         pending_images: list[dict] = []
         for tc in tool_calls:
             fn_block = tc.get("function") or {}
             t_name = str(fn_block.get("name") or "")
-            raw_args = fn_block.get("arguments") or "{}"
+            raw_args = fn_block.get("arguments", "{}")
             try:
-                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-            except json.JSONDecodeError:
-                parsed_args = {"study_uid": study_uid}
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except (ValueError, TypeError):
+                parsed_args = None
             if not isinstance(parsed_args, dict):
-                parsed_args = {"study_uid": study_uid}
-
-            requested_uid = parsed_args.get("study_uid")
-            if t_name == "list_studies" or (
-                requested_uid is not None and str(requested_uid) != study_uid
-            ):
-                result = {
-                    "error": "study_scope_violation",
-                    "detail": f"Run is strictly bound to study {study_uid}; cross-study tool calls are refused.",
-                }
+                result, png = {"error": "invalid_arguments"}, None
             else:
-                parsed_args["study_uid"] = study_uid
-                result = recorder.call(t_name, **parsed_args)
+                result, png = dispatch(t_name, parsed_args)
             messages.append(
                 {
                     "role": "tool",
@@ -1030,20 +1065,11 @@ def _run_llm_loop(
                     "content": json.dumps(result, default=str),
                 }
             )
-            if (
-                t_name == "render_view"
-                and recorder.last_view_path
-                and recorder.last_view_path.is_file()
-            ):
-                png_bytes = recorder.last_view_path.read_bytes()
-                if len(png_bytes) <= settings.mcp_image_max_bytes:
-                    b64 = base64.b64encode(png_bytes).decode("ascii")
-                    pending_images.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{b64}"},
-                        }
-                    )
+            if png:
+                b64 = base64.b64encode(png).decode("ascii")
+                pending_images.append(
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+                )
 
         if pending_images:
             messages.append(
@@ -1055,8 +1081,9 @@ def _run_llm_loop(
                     ],
                 }
             )
-        if recorder.report is not None:
+        if done():
             break
+    return None
 
 
 def create_study_run(
