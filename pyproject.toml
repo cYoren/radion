@@ -9,14 +9,14 @@ authors = [{ name = "radion contributors" }]
 
 dependencies = [
   # web
-  "fastapi==0.168.0",
-  "uvicorn[standard]==0.56.0",
+  "fastapi==0.168.3",
+  "uvicorn[standard]==0.58.0",
   "jinja2==3.1.6",
-  "python-multipart==0.0.34",
+  "python-multipart==0.0.37",
   # Report templates and task-pack manifests are YAML by design (docs/TOOL-CONTRACTS.md,
   # docs/BENCH-SPEC.md). It arrives transitively today, which means a dependency bump
   # somewhere else could remove it and break the harness at import time.
-  "pyyaml==6.0.4",
+  "pyyaml==6.0.5",
   # domain
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
@@ -38,7 +38,7 @@ dependencies = [
   # clients / telemetry
   "httpx==0.29.0",
   "structlog==26.1.0",
-  "prometheus-client==0.26.0",
+  "prometheus-client==0.27.0",
 ]
 
 [project.optional-dependencies]
@@ -53,7 +53,7 @@ models = [
 ]
 # The MCP server (stdio + streamable HTTP) for agent clients.
 mcp = [
-  "mcp==2.3.0",
+  "mcp==2.4.0",
 ]
 llm = []
 
