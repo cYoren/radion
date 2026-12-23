@@ -1,5 +1,16 @@
 # Harness implementation checklist
 
+Status: working gate (undated in the original; this header added 2026-12-23)
+Last verified: 2026-12-23 (read at the staged head; checked/unchecked items
+were not re-run or re-verified against code by this header)
+
+> **Signing gate is tracked twice — do not merge trackers yet.** The
+> unchecked "Signing and public distribution decision is made" item below
+> overlaps decision 2 (signing/public distribution) in
+> [`HARNESS-PLAN.md`](HARNESS-PLAN.md). Until a single tracker is chosen,
+> update both places or neither claim is current. `ROADMAP.md` remains the
+> only execution tracker.
+
 This is the working gate for the long-running harness pass. A checked
 implementation item still needs its listed proof before it is called released.
 

@@ -1,5 +1,13 @@
 # B3 local baseline preflight
 
+> **Status: archived snapshot (historical evidence).** Last verified:
+> 2026-12-23 (banner only; body not re-run). This records the 2026-11-27
+> preflight at the pinned code and pack digests below. It is evidence of
+> that run, not current results: regenerate the report before quoting
+> numbers, and see [`docs/README.md`](README.md) for what is current.
+> Source of truth for current counts: generated
+> [`EVALUATION-AGENT.md`](EVALUATION-AGENT.md).
+
 2026-11-27, Python 3.12.14, Radion `0.1.1`, code at `af5a8f0`, mode `hints`.
 The CT, radiograph and MR pack digests were verified on load. Both subjects
 ran on the same task sets in an isolated copy of the packs and scorer store.

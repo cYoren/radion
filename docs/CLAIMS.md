@@ -1,5 +1,12 @@
 # What radion has shown, what it simulates, what is planned
 
+> **Counts source (added 2026-12-23):** this document cites counts; it does
+> not own them. The single source for benchmark task counts is the generated
+> report [`EVALUATION-AGENT.md`](EVALUATION-AGENT.md) (regenerate with
+> `radion bench report`). README restatements point here and to that report.
+> No count value was changed by this banner; verify dated counts against the
+> current generated report before quoting them.
+
 **Scope:** general Radion engineering. Verify dated counts against the current generated report before quoting them.
 
 For anyone citing this project (a funding proposal, a paper, a reviewer). One

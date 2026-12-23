@@ -4,6 +4,13 @@
 
 **Date:** 2026-11-27
 
+> **Index note (2026-12-23, neutral pointer only):** the docs index
+> ([`../README.md`](../README.md), "Open decision: ADR 0015") flags a
+> contradiction between this ADR's status above and Electron/Solid
+> shipping language in `AGENTS.md`/`README.md`. This note changes neither
+> this ADR's status nor those shipping claims; resolution is a project-lead
+> decision recorded in the index.
+
 ## Context
 
 Radion already has a Python/FastAPI runtime, an MCP server, a worker, a

@@ -43,6 +43,13 @@ because the derivation and the tool read the same geometry — a shared mistake
 would cancel out. The independent check on a definition is a hand-measured
 structure of known size, and the phantom's planted nodules are exactly that.
 
+> **Counts source:** benchmark task counts restated in this README (including
+> the table below) are not the source of truth. The single source for counts
+> is the generated report [`docs/EVALUATION-AGENT.md`](docs/EVALUATION-AGENT.md)
+> (regenerate with `radion bench report`); [`docs/CLAIMS.md`](docs/CLAIMS.md)
+> is the citing document. Verify any count here against the generated report
+> before quoting it. (Pointer added 2026-12-23; no count value changed.)
+
 `docs/EVALUATION-AGENT.md` is generated from real runs, never typed. These are
 engineering measurements, not clinical validation. Two things it does not yet
 measure: the **interpret** skill (no pack ships labelled findings), and anything
