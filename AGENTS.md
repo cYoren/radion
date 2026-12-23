@@ -26,4 +26,10 @@ entry URL or the window frame changes.
 
 ## Documentation hygiene
 
+Precedence when documents disagree: code and the live system first, then the
+current runbook or specification indexed in `docs/README.md`, then accepted
+ADRs, then plans, audits and handoffs. A document with no status, date or
+index entry in `docs/README.md` is unverified: check it against code before
+citing it. (Added 2026-12-23, docs cleanup batch 1.)
+
 One owner per topic; no duplicate backlog, stale instructions or wholesale historical appendices. Remove completed tasks from active sequencing once their evidence is recorded. Move superseded or irrelevant material to Git history; preserve licence, attribution, test and scientific provenance. Active documents must remain relevant to current work. English for workspace docs, Portuguese for Brazilian application-facing drafts.
