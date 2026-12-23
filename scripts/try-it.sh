@@ -19,21 +19,30 @@ export RADION_BENCH_PACKS_DIR="${RADION_BENCH_PACKS_DIR:-$ROOT/packs}"
 export RADION_BENCH_PRIVATE_DIR="${RADION_BENCH_PRIVATE_DIR:-$ROOT/bench-private}"
 export RADION_MCP_TOOLSETS="${RADION_MCP_TOOLSETS:-core,benchmark}"
 
+ensure_phantom_pack() {
+  pack="$RADION_BENCH_PACKS_DIR/phantom-chest-ct"
+  if [ ! -f "$pack/pack.yaml" ]; then
+    "$RADION" bench build-phantom --out "$pack" >&2
+  fi
+}
+
 case "${1:-}" in
   --replay) shift; exec "$RADION" bench replay "$@" ;;
-  --calibration) exec "$RADION" bench calibration --pack phantom-chest-ct --mode hints ;;
+  --calibration)
+    ensure_phantom_pack
+    exec "$RADION" bench calibration --pack phantom-chest-ct --mode hints
+    ;;
   --http) exec "$RADION" mcp --transport http ;;
-  --smoke) export RADION_BIN="$RADION"
+  --smoke)
+    ensure_phantom_pack
+    export RADION_BIN="$RADION"
     exec "$VENV/bin/python" scripts/mcp-smoke.py --harness try-it \
-      --task phantom-chest-ct.nodule-01.locate ;;
-  --serve|"") ;;
+      --task phantom-chest-ct.nodule-01.locate
+    ;;
+  --serve|"") ensure_phantom_pack ;;
   *) echo 'Usage: try-it.sh [--replay RUN_ID | --calibration | --serve | --http | --smoke]' >&2; exit 2 ;;
 esac
 
-pack="$RADION_BENCH_PACKS_DIR/phantom-chest-ct"
-if [ ! -f "$pack/pack.yaml" ]; then
-  "$RADION" bench build-phantom --out "$pack" >&2
-fi
 if [ "${1:-}" = --serve ]; then
   # stdout belongs exclusively to the MCP client.
   exec "$RADION" mcp --transport stdio

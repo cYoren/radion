@@ -162,8 +162,19 @@ def load_task_target(
                         description=str(meta.get("description") or "NIfTI volume"),
                     )
                     chosen_series = series_uid or bundle.study.primary_series_uid or bundle.study.series[0].series_uid
+                    if chosen_series not in bundle.volumes:
+                        raise StudyMissing(
+                            f"pack {pack.id} study {study}: series {chosen_series!r} not found"
+                        )
                     vol = bundle.volumes[chosen_series]
-                    s_meta = next(s for s in bundle.study.series if s.series_uid == chosen_series)
+                    s_meta = next(
+                        (s for s in bundle.study.series if s.series_uid == chosen_series),
+                        None,
+                    )
+                    if s_meta is None:
+                        raise StudyMissing(
+                            f"pack {pack.id} study {study}: series metadata for {chosen_series!r} not found"
+                        )
                     return HarnessTarget(
                         study=bundle.study,
                         series=s_meta,
