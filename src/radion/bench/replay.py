@@ -7,8 +7,7 @@ trace" is not auditing. Replay re-executes only what is safe to re-execute:
   result digest compared against what the ledger stored;
 * **state-dependent tools** (anything taking a mask id or a measurement id that
   only exists inside the run) are verified by re-hashing the *stored* result and
-  comparing it with the stored digest, which proves the ledger was not edited
-  after the fact without pretending the call was executed again.
+  comparing it with the stored digest. This checks consistency only.
 
 What this proves and what it does not is stated in the output. Replay cannot prove
 the agent's reasoning: the agent is the client, and the client is not in the
@@ -55,6 +54,11 @@ def replay_run(service, run_id: str) -> dict:  # noqa: ANN001
     pack = service.packs.get(run.pack_id)
     if pack is None:
         raise ReplayError(f"run {run_id} names pack {run.pack_id!r}, which is not installed")
+    if run.pack_digest != pack.digest:
+        raise ReplayError(
+            f"pack digest mismatch for {run.pack_id}: run {run_id} needs "
+            f"{run.pack_digest}, installed {pack.digest}"
+        )
     task = pack.task(run.task_id)
     target = load_task_target(task.study, service.settings, pack)
     out_dir = Path(service.settings.work_dir) / "bench-replay" / run_id
@@ -149,8 +153,8 @@ def replay_run(service, run_id: str) -> dict:  # noqa: ANN001
         "steps": steps,
         "honest_limit": (
             "Replay re-executes pure tools and re-hashes the stored result of state-dependent "
-            "ones. It proves the ledger was not edited and that deterministic tools still "
-            "produce the same bytes; it does not prove the agent reasoned as recorded."
+            "ones. Matching digests check consistency with the recorded calls. Replay cannot "
+            "authenticate the ledger and does not prove the agent reasoned as recorded."
         ),
     }
 

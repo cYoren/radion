@@ -45,6 +45,7 @@ class BaselineResult:
     calls: int = 0
     error: str | None = None
     warnings: list[str] = field(default_factory=list)
+    run_id: str | None = None
 
 
 class BaselineRun:
@@ -395,7 +396,7 @@ def run_baseline(
         if task_ids and task.id not in task_ids:
             continue
         try:
-            started = service.start_task(
+            service.start_task(
                 task.id, agent, session_key=session_key, mode=mode, client="radion.bench.baseline"
             )
         except BenchRefusal as exc:
@@ -403,12 +404,13 @@ def run_baseline(
                 BaselineResult(task_id=task.id, agent=agent, answered=False, error=exc.message)
             )
             continue
-        del started
         live = service.open_for(session_key)
         if live is None:  # pragma: no cover - start_task always opens a run
             continue
         runner = BaselineRun(service, live, session_key, agent=agent)
-        results.append(runner.answer())
+        result = runner.answer()
+        result.run_id = live.run.run_id
+        results.append(result)
     return results
 
 

@@ -93,7 +93,7 @@ class HarnessSession:
         target_loader: Callable[[str], HarnessTarget] | None = None,
         evidence_loader: Callable[[str], dict | None] | None = None,
         data_class: Callable[[str], DataClass] | None = None,
-        pack_resolver: Callable[[str], Any] | None = None,
+        pack_resolver: Callable[[str, str | None], HarnessTarget | None] | None = None,
         on_call: Callable[..., Any] | None = None,
     ) -> None:
         self.settings = settings or get_settings()
@@ -126,11 +126,18 @@ class HarnessSession:
             return override
         if self._data_class is not None:
             return self._data_class(study_uid)
-        if self._pack_resolver is not None and self._pack_resolver(study_uid):
-            # Task-pack studies are public by construction: they ship with the
-            # pack, they are published datasets, and B1 runs on them with no
-            # opt-in (ADR 0014).
-            return "public"
+        if self._pack_resolver is not None:
+            from radion.bench.runtime import StudyMissing
+
+            try:
+                in_pack = self._pack_resolver(study_uid, None) is not None
+            except StudyMissing:
+                in_pack = True
+            if in_pack:
+                # Task-pack studies are public by construction: they ship with the
+                # pack, they are published datasets, and B1 runs on them with no
+                # opt-in (ADR 0014).
+                return "public"
         try:
             if self.store.healthy():
                 row = self.store.get_study(study_uid)
@@ -209,11 +216,15 @@ class HarnessSession:
             if series_uid is None or loaded.series.series_uid == series_uid:
                 self._targets[cache_key] = loaded
                 return loaded
-        if (
-            series_uid is None
-            and self._pack_resolver is not None
-            and (pack_target := self._pack_resolver(study_uid))
-        ):
+        pack_target = None
+        if self._pack_resolver is not None:
+            from radion.bench.runtime import StudyMissing
+
+            try:
+                pack_target = self._pack_resolver(study_uid, series_uid)
+            except StudyMissing as exc:
+                raise HarnessError(str(exc)) from exc
+        if pack_target is not None:
             # A study inside a task pack is served from the pack, not from the
             # archive: a public pack must work on a machine with no PACS, and the
             # benchmark's whole point is that it needs no infrastructure.
@@ -234,7 +245,14 @@ class HarnessSession:
         return target
 
     def is_pack_study(self, study_uid: str) -> bool:
-        return self._pack_resolver is not None and self._pack_resolver(study_uid) is not None
+        if self._pack_resolver is None:
+            return False
+        from radion.bench.runtime import StudyMissing
+
+        try:
+            return self._pack_resolver(study_uid, None) is not None
+        except StudyMissing:
+            return True
 
     def evidence(self, study_uid: str) -> dict:
         if self._evidence_loader is not None:

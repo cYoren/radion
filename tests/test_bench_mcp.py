@@ -124,6 +124,85 @@ def _in_loop() -> bool:
 # -- toolsets --------------------------------------------------------------
 
 
+def test_pack_metadata_and_explicit_series_stay_offline(service, monkeypatch):
+    from radion.mcp.server import _pack_resolver
+    from radion.mcp.session import HarnessSession
+    from radion.mcp.tools import HarnessTools
+
+    def no_archive(*args, **kwargs):
+        pytest.fail("a pack study must not query the archive")
+
+    monkeypatch.setattr("radion.mcp.session.open_source", no_archive)
+    session = HarnessSession(service.settings, pack_resolver=_pack_resolver(service))
+    uid = service.pack("phantom-chest-ct").tasks[0].study
+    target = session.target(uid)
+    metadata = HarnessTools(session).get_study(uid)
+    assert json.loads(json.dumps(metadata))["study_date"] == target.study.meta.study_date.isoformat()
+    series = target.series.series_uid
+    assert session.target(uid, series_uid=series).series.series_uid == series
+
+
+def test_missing_pack_study_never_falls_back_to_archive(service, monkeypatch):
+    from radion.bench.runtime import StudyMissing
+    from radion.mcp.server import _pack_resolver
+    from radion.mcp.session import HarnessError, HarnessSession
+
+    def no_archive(*args, **kwargs):
+        pytest.fail("a known pack study must never fall back to DICOMweb")
+
+    def missing_target(*args, **kwargs):
+        raise StudyMissing("pack study files missing")
+
+    monkeypatch.setattr("radion.mcp.session.open_source", no_archive)
+    monkeypatch.setattr("radion.bench.runtime.load_task_target", missing_target)
+    session = HarnessSession(service.settings, pack_resolver=_pack_resolver(service))
+    uid = service.pack("phantom-chest-ct").tasks[0].study
+    assert session.is_pack_study(uid) is True
+    assert session.data_class(uid) == "public"
+    with pytest.raises(HarnessError, match="pack study files missing"):
+        session.target(uid)
+
+
+def test_private_nifti_invalid_series_uid_raises_study_missing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from radion.bench.runtime import StudyMissing, load_task_target
+    from radion.config import Settings
+
+    work_dir = tmp_path / "work"
+    private_dir = tmp_path / "private"
+    pack_root = private_dir / "priv-pack"
+    study = "case-01"
+    local_uid = "nifti-case-01"
+    (pack_root / "studies").mkdir(parents=True)
+    (pack_root / "studies" / f"{study}.json").write_text(
+        json.dumps({"local_study_uid": local_uid}), encoding="utf-8"
+    )
+    local_meta_dir = work_dir / "local_studies" / local_uid
+    local_meta_dir.mkdir(parents=True)
+    nifti_file = tmp_path / "scan.nii.gz"
+    nifti_file.write_bytes(b"fake")
+    (local_meta_dir / "source.json").write_text(
+        json.dumps({"kind": "nifti", "path": str(nifti_file), "series_uid": f"{local_uid}.1"}),
+        encoding="utf-8",
+    )
+
+    valid_series = SimpleNamespace(series_uid=f"{local_uid}.1")
+    fake_bundle = SimpleNamespace(
+        study=SimpleNamespace(primary_series_uid=f"{local_uid}.1", series=[valid_series]),
+        volumes={f"{local_uid}.1": object()},
+    )
+    monkeypatch.setattr(
+        "radion.dicom.upload.load_nifti_study_bundle",
+        lambda *a, **kw: fake_bundle,
+        raising=False,
+    )
+
+    settings = Settings(work_dir=work_dir, bench_private_dir=private_dir)
+    pack = SimpleNamespace(id="priv-pack", root=pack_root)
+    with pytest.raises(StudyMissing, match="bogus-series"):
+        load_task_target(study, settings, pack, series_uid="bogus-series")
+
+
 def test_core_cannot_be_disabled():
     state = ToolsetState.from_setting("core,benchmark")
     with pytest.raises(ValueError, match="core"):

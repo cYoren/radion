@@ -202,15 +202,27 @@ and report what is done.
 It works with no PACS and no analysis run, because a pack study is served from
 the pack.
 
-## Try it without installing
+## Try it offline
+
+From the repository root, set up Python 3.12 with `python -m venv .venv` and
+`.venv/bin/pip install -e '.[dev,mcp]'`. After installation the demo runs offline.
 
 ```bash
-./scripts/try-it.sh              # build the phantom pack, score the oracle, print configs
-./scripts/try-it.sh --serve      # ... then serve on stdio
+./scripts/try-it.sh                  # score synthetic CT and replay the first task
+./scripts/try-it.sh --replay RUN_ID  # substitute a printed run ID to inspect its calls
+./scripts/try-it.sh --calibration    # compare free stand-ins and the oracle
+./scripts/try-it.sh --smoke          # exercise the local MCP server
+./scripts/try-it.sh --serve          # start MCP on stdio for a client
 ```
 
-The script prints each harness's config line with this checkout's absolute paths
-already filled in. Nothing is downloaded: the phantom is generated.
+The script prints client configs and uses `packs/`, `bench-private/` and
+`var/work/bench/` for questions, private answers and the ledger. If you override
+these paths, give the client the same environment. Keep answers private.
+Retain the original pack with the ledger. Rebuilding the same synthetic case
+can produce a different pack digest.
+Replay compares the installed pack digest to the recorded one, reruns renders
+and checks stored results for stateful calls. The score is the original grade.
+The oracle uses reference masks, so this checks the instruments only.
 
 A hosted surface for public packs only exists as `radion mcp --public`:
 

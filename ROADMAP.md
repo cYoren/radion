@@ -18,6 +18,8 @@ Use the report to recruit one imaging AI team or research lab. Prepare a public 
 
 A [private Windows candidate and synthetic run/replay walkthrough](docs/DESKTOP-RELEASE.md#private-windows-x64-test-candidate) are available for hands-on testing. Partner access and evidence from the partner's own run remain open.
 
+Local [offline walkthrough](docs/integration/agents.md#try-it-offline): `./scripts/try-it.sh` scored all 15 synthetic CT tasks at 1.0 and replayed the first render with a matching digest. `./scripts/try-it.sh --smoke` passed 18 MCP checks, including a distance measurement from view marks. These checks cover instrument and protocol behavior only.
+
 ## 3. Make the session independent of the client
 
 **Implementation:** shared session and named approval checkpoint recovery passed
