@@ -1,5 +1,7 @@
 # Running radion on Linux, Windows and macOS
 
+Status: current. Owner: platform paths and start/stop differences. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when a platform path or launcher changes; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 One table, three short sections. radion is the same program on all three: the
 differences are where it keeps its files and how the operating system starts and
 stops a long-running process.

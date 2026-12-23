@@ -1,5 +1,7 @@
 # OHIF integration
 
+Status: current. Owner: OHIF viewer integration. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 OHIF is the viewer. We do not write viewer code; we write **conformant data** and
 a **config file**.
 

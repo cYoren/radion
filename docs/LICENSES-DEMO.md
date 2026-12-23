@@ -1,5 +1,7 @@
 # Demo licence ledger
 
+Status: current. Owner: demo and benchmark licence evidence, checked 2026-11-06 unless noted; LICENSE_MATRIX.md owns the full ledger. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when a model, weights or dataset term changes; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 Licence evidence for the research demo and benchmark. Record code, weights and dataset terms in this ledger and manifests. Private research does not grant permission to use unresolved or incompatible weights: verify actual terms before use. Non-commercial assets may only be used where their terms authorize the particular research; never assume commercial rights. See LICENSE_MATRIX.
 
 Checked 2026-11-06 unless noted. "Weights" is separate from code: a permissive

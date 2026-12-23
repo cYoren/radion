@@ -1,5 +1,7 @@
 # Lung density / emphysema quantification
 
+Status: current. Owner: lung density and emphysema quantification integration. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 ## Why it exists
 
 There is no turnkey open-source emphysema model. The literature standard is a HU

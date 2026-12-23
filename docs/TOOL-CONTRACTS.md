@@ -1,5 +1,7 @@
 # Tool contracts
 
+Status: current. Owner: binding behaviour, refusals and returns for unbuilt tools; code owns signatures of existing tools. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when a contracted tool ships, then code and tests own it; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 Implementation contract for every tool in `docs/TOOL-CATALOGUE.md` that does
 not exist yet. Parameter names may be adjusted to match the code style;
 **behaviour, refusals and what is returned are binding**. The 15 existing tools

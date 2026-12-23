@@ -1,5 +1,7 @@
 # Adding a model
 
+Status: current. Owner: adding a model: module plus manifest path. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 The platform is designed so that adding a model is **one module plus a
 manifest**, with no changes to the pipeline, the API, the report or the viewer.
 

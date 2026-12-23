@@ -1,5 +1,7 @@
 # The reading room: the interface for radiologists
 
+Status: current. Owner: reading room interface specification. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the shipped interface diverges from this spec; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 Phase B7 of `docs/AGENT-HARNESS-BRIEF.md`, specified. The reading room is where
 a radiologist, with no terminal, opens an exam, runs an agent on it, checks what
 the agent did, uses the same instruments by hand, and leaves with a report.

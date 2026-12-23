@@ -1,5 +1,7 @@
 # Standards: what we emit and why
 
+Status: current. Owner: standards emitted and why (DICOM SEG/SR). Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 ## DICOM SEG
 
 * One object per segment. highdicom's multi-segment path requires hand-built

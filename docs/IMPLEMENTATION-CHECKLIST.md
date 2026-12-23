@@ -4,12 +4,11 @@ Status: working gate (undated in the original; this header added 2026-12-23)
 Last verified: 2026-12-23 (read at the staged head; checked/unchecked items
 were not re-run or re-verified against code by this header)
 
-> **Signing gate is tracked twice — do not merge trackers yet.** The
-> unchecked "Signing and public distribution decision is made" item below
-> overlaps decision 2 (signing/public distribution) in
-> [`HARNESS-PLAN.md`](HARNESS-PLAN.md). Until a single tracker is chosen,
-> update both places or neither claim is current. `ROADMAP.md` remains the
-> only execution tracker.
+> **Signing gate owner (2026-12-23):** [`DESKTOP-RELEASE.md`](DESKTOP-RELEASE.md)
+> owns signing and release gate state. The unchecked signing item below and
+> decision 2 in [`HARNESS-PLAN.md`](HARNESS-PLAN.md) are pointers to that
+> owner, not separate trackers: update the owner, not copies of its state.
+> `ROADMAP.md` remains the only execution tracker.
 
 This is the working gate for the long-running harness pass. A checked
 implementation item still needs its listed proof before it is called released.

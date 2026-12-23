@@ -1,5 +1,7 @@
 # Test data
 
+Status: current. Owner: test data and synthetic phantom. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 ## The synthetic phantom (default)
 
 `radion phantom` generates a chest CT with **known ground truth**:

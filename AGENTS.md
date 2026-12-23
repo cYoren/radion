@@ -32,4 +32,34 @@ ADRs, then plans, audits and handoffs. A document with no status, date or
 index entry in `docs/README.md` is unverified: check it against code before
 citing it. (Added 2026-12-23, docs cleanup batch 1.)
 
-One owner per topic; no duplicate backlog, stale instructions or wholesale historical appendices. Remove completed tasks from active sequencing once their evidence is recorded. Move superseded or irrelevant material to Git history; preserve licence, attribution, test and scientific provenance. Active documents must remain relevant to current work. English for workspace docs, Portuguese for Brazilian application-facing drafts.
+One owner per topic; no duplicate backlog, stale instructions or wholesale historical appendices. Remove completed tasks from active sequencing once their evidence is recorded. Move superseded or irrelevant material to `docs/archive/` with an archived banner when it carries licence, attribution, test or scientific provenance, because the public history is squashed and may not contain it; otherwise Git history is enough. Preserve that provenance either way. Active documents must remain relevant to current work. English for workspace docs, Portuguese for Brazilian application-facing drafts.
+
+### Docs write rules (added 2026-12-23, docs cleanup batch 2)
+
+These rules are the mechanism that stops sprawl returning. A batch that only
+labels stale files is not done.
+
+- One canonical owner per fact. Counts, versions, licence terms, gate state
+  and schedules live in one named owner doc (see the overlap table in
+  `docs/README.md`); every other copy is a pointer or generated output.
+  Never hand-edit a generated copy: stamp it generated with its generator
+  (`docs/EVALUATION-AGENT.md` from `radion bench report`,
+  `docs/integration/toolsets/*.txt` from `radion.mcp.toolsets`) and fix the
+  generator so it emits that stamp itself.
+- Entry points cannot expire: `AGENTS.md`, `README.md` and `docs/README.md`
+  point at the index and the current owner doc, never at a dated snapshot,
+  month plan or handoff.
+- A new doc needs, in the same PR: an index entry in `docs/README.md`, a
+  status header, a named owner topic, and a supersedes or expiry line.
+  Snapshot types (audit, plan, handoff, status, preflight) are born
+  historical with a date in the header and an expiry or archive line.
+- No new top-level doc when an existing canonical doc owns the topic.
+  Fix or flag a wrong doc in the PR that found it; do not leave a known
+  broken link or stale claim for a later cleanup.
+- Runtime and agent-loaded prompts are not docs: they get no status
+  headers, and their canonical template stays single. Generated and
+  contract data files are likewise exempt from headers; their generator
+  or owning module is the source of truth.
+- ADRs are never renumbered. A missing ADR number gets a tombstone that
+  records what in-repo references prove, and inbound links point at the
+  tombstone until the original record is restored.
