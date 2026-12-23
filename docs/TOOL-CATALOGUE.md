@@ -1,5 +1,7 @@
 # Tool catalogue: a complete instrument set for radiology
 
+Status: current. Owner: which tools exist or are planned, by tier; TOOL-CONTRACTS.md owns behaviour of unbuilt tools. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when a tool is added, removed or changes tier; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 The target surface of the agent harness. `docs/AGENT-HARNESS-BRIEF.md` says why
 and in what order; this file says **which tools**, so that an agent, or a
 radiologist working through one, has what a reading workstation offers and

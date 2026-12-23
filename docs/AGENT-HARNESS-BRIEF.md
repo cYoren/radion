@@ -1,5 +1,7 @@
 # Agent harness — product principles and architecture map
 
+Status: current. Owner: harness principles and architecture map. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when ROADMAP sequencing or ADR 0013 changes; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 General-purpose product design, not a second roadmap. [ROADMAP](../ROADMAP.md) owns product work order. [README](../README.md) describes the current implementation; [CLAIMS](CLAIMS.md) separates evidence from simulations and plans.
 
 ## The point
@@ -24,7 +26,7 @@ Give radiology agents deterministic instruments over MCP (see, navigate, point, 
 |---|---|
 | Runtime, DICOM, evidence, queue and adapter boundary | [Architecture](../ARCHITECTURE.md), [ADRs](adr/), [adapter contract](integration/adding-a-model.md) |
 | Tool surface, units, refusals and image/measurement IDs | [Catalogue](TOOL-CATALOGUE.md), [contracts](TOOL-CONTRACTS.md) |
-| Tasks, scoring, hidden answers, costs, calibration, MCP/CLI lifecycle | [Benchmark spec](BENCH-SPEC.md), [v2 decisions](BENCH-V2.md) |
+| Tasks, scoring, hidden answers, costs, calibration, MCP/CLI lifecycle | [Benchmark spec](BENCH-SPEC.md) (a former BENCH-V2.md link was removed 2026-12-23: no such file exists in the repo; v2 decisions, if still needed, belong in BENCH-SPEC.md or an ADR) |
 | Image delivery, external harness configs, smoke tests, reading skills | [Agent integration](integration/agents.md) |
 | Reader UI, permissions, shared sessions, corrections | [Reading room](READING-ROOM.md), [implementation evidence](IMPLEMENTATION-CHECKLIST.md) |
 | Platform packaging and release | [Cross-platform](CROSS-PLATFORM.md), [desktop release](DESKTOP-RELEASE.md) |

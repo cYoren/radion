@@ -1,5 +1,7 @@
 # Benchmark specification
 
+Status: current. Owner: benchmark protocol and implementation contract for src/radion/bench/. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the bench code or pack format changes; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 Implementation contract for `src/radion/bench/` and the `benchmark` toolset
 Names may follow the code style; the rules are binding. Work order lives in ROADMAP, not in this specification.
 

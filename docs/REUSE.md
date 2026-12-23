@@ -1,5 +1,7 @@
 # What we reuse instead of building
 
+Status: current. Owner: reuse versus build policy and candidate table. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when a dependency is adopted or rejected; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 Rule: before a work package builds a piece, it checks this table. If a row
 covers it, the package takes the row's verb, not a fresh design. A new row is
 added whenever a package finds something worth reusing (or rejecting).

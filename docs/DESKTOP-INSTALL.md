@@ -1,5 +1,7 @@
 # A desktop install a radiologist can run
 
+Status: current. Owner: desktop install build and clean-machine evidence. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when a new install build is exercised; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 Status: option A is built (`tools/bundle.py`, `radion desktop`) and ran on a
 clean, non-admin Windows 11 account and a clean macOS profile, 2026-11-22.
 Decision 2 is taken: **bundle Postgres**, no embedded-database port. Decisions

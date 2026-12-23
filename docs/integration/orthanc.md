@@ -1,5 +1,7 @@
 # Orthanc integration
 
+Status: current. Owner: Orthanc imaging gateway integration. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 Orthanc is the imaging gateway. It owns pixels; we own derived evidence. The
 boundary is DICOMweb (QIDO-RS / WADO-RS / STOW-RS) plus DICOM C-STORE.
 

@@ -1,5 +1,7 @@
 # Connecting an agent harness
 
+Status: current. Owner: connecting an agent harness; toolset lists in toolsets/ are generated from radion.mcp.toolsets, do not hand-edit them. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 How any agent reaches radion, and what has to be true before a harness is
 listed as supported. Part of phase B1 (`docs/AGENT-HARNESS-BRIEF.md`).
 

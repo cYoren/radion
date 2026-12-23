@@ -1,5 +1,7 @@
 # Nodule detection tools
 
+Status: current. Owner: nodule detection tools integration. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+
 Two detectors run by default. They are **deliberately different** so that
 agreement means something and disagreement is informative.
 

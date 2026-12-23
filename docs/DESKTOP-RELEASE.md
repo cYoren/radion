@@ -1,5 +1,7 @@
 # Desktop release checklist
 
+Status: current. Owner: desktop release gate and signing checklist state. Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when a release candidate is cut; index entry in `docs/README.md` (integration docs: `../README.md`).
+
 No public download link is published for a build that has not passed every box below
 on a clean Windows machine and a clean macOS machine. A box is ticked by a
 command that was run and its output pasted into the release PR, never by

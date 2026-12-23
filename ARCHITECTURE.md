@@ -395,7 +395,7 @@ Stated plainly, because pretending otherwise is how projects like this fail:
 | [0008](docs/adr/0008-reject-monai-deploy.md) | Reject MONAI Deploy as a runtime |
 | [0009](docs/adr/0009-adapter-contract.md) | Adapter + manifest plugin contract |
 | [0010](docs/adr/0010-dicom-sr-seg-export.md) | SEG + TID 1500 SR as the persistence format |
-| [0011](docs/adr/0011-chest-ct-first.md) | Chest CT as the first vertical slice |
+| [0011](docs/adr/0011-identity-unconfirmed.md) | Chest CT as the first vertical slice (original record missing from the repo; tombstone records the in-repo evidence) |
 | [0012](docs/adr/0012-llm-boundary.md) | LLM writes narrative only; validated and opt-in |
 | [0013](docs/adr/0013-instruments-and-scoreboard.md) | The product is instruments and a scoreboard for agents; breadth from tasks |
 | [0014](docs/adr/0014-pixels-to-agents.md) | When rendered pixels may reach an agent |
