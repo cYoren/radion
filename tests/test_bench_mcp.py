@@ -142,6 +142,27 @@ def test_pack_metadata_and_explicit_series_stay_offline(service, monkeypatch):
     assert session.target(uid, series_uid=series).series.series_uid == series
 
 
+def test_missing_pack_study_never_falls_back_to_archive(service, monkeypatch):
+    from radion.bench.runtime import StudyMissing
+    from radion.mcp.server import _pack_resolver
+    from radion.mcp.session import HarnessError, HarnessSession
+
+    def no_archive(*args, **kwargs):
+        pytest.fail("a known pack study must never fall back to DICOMweb")
+
+    def missing_target(*args, **kwargs):
+        raise StudyMissing("pack study files missing")
+
+    monkeypatch.setattr("radion.mcp.session.open_source", no_archive)
+    monkeypatch.setattr("radion.bench.runtime.load_task_target", missing_target)
+    session = HarnessSession(service.settings, pack_resolver=_pack_resolver(service))
+    uid = service.pack("phantom-chest-ct").tasks[0].study
+    assert session.is_pack_study(uid) is True
+    assert session.data_class(uid) == "public"
+    with pytest.raises(HarnessError, match="pack study files missing"):
+        session.target(uid)
+
+
 def test_core_cannot_be_disabled():
     state = ToolsetState.from_setting("core,benchmark")
     with pytest.raises(ValueError, match="core"):
