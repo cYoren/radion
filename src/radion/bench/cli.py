@@ -286,8 +286,14 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
+    from radion.bench.replay import ReplayError
+
     service = _service(packs_dir=args.packs_dir, private_dir=args.private_dir)
-    result = service.replay(args.run_id)
+    try:
+        result = service.replay(args.run_id)
+    except ReplayError as exc:
+        print(f"cannot replay: {exc}", file=sys.stderr)
+        return 1
     payload = json.dumps(result, indent=2, default=str)
     if args.out:
         Path(args.out).write_text(payload + "\n", encoding="utf-8")

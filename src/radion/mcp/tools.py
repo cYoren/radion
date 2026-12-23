@@ -141,7 +141,9 @@ class HarnessTools:
             return {
                 "study_uid": study_uid,
                 "description": target.study.meta.study_description,
-                "study_date": target.study.meta.study_date,
+                "study_date": (
+                    target.study.meta.study_date.isoformat() if target.study.meta.study_date else None
+                ),
                 "modality": target.study.classification.modality.value,
                 "body_region": target.study.classification.body_region.value,
                 "bundle_id": None,

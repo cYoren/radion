@@ -497,17 +497,20 @@ def test_replay_reproduces_a_pure_tool_and_reports_what_it_cannot(built, setting
     from radion.bench.service import open_service
 
     service = open_service(settings)
-    run_baseline(service, pack_id="phantom-chest-ct", agent="oracle", mode="hints")
-    run = next(
-        run
-        for run in service.ledger.runs()
-        if run.agent_label == "oracle" and run.status == "answered"
-    )
+    results = run_baseline(service, pack_id="phantom-chest-ct", agent="oracle", mode="hints")
+    run = service.ledger.get_run(results[0].run_id)
+    assert run.task_id == results[0].task_id
     replay = service.replay(run.run_id)
     assert replay["calls"] == len(service.ledger.calls(run.run_id))
     assert replay["differed"] == [], f"replay differed on {replay['differed']}"
     assert replay["reproduced"] >= 1
     assert "does not prove the agent reasoned" in replay["honest_limit"]
+
+    from radion.bench.replay import ReplayError
+
+    service.ledger.save_run(run.model_copy(update={"pack_digest": "previous-build"}))
+    with pytest.raises(ReplayError, match="pack digest mismatch"):
+        service.replay(run.run_id)
 
 
 def test_one_agent_answers_a_task_once_and_a_repeat_is_counted(built, settings):

@@ -124,6 +124,24 @@ def _in_loop() -> bool:
 # -- toolsets --------------------------------------------------------------
 
 
+def test_pack_metadata_and_explicit_series_stay_offline(service, monkeypatch):
+    from radion.mcp.server import _pack_resolver
+    from radion.mcp.session import HarnessSession
+    from radion.mcp.tools import HarnessTools
+
+    def no_archive(*args, **kwargs):
+        pytest.fail("a pack study must not query the archive")
+
+    monkeypatch.setattr("radion.mcp.session.open_source", no_archive)
+    session = HarnessSession(service.settings, pack_resolver=_pack_resolver(service))
+    uid = service.pack("phantom-chest-ct").tasks[0].study
+    target = session.target(uid)
+    metadata = HarnessTools(session).get_study(uid)
+    assert json.loads(json.dumps(metadata))["study_date"] == target.study.meta.study_date.isoformat()
+    series = target.series.series_uid
+    assert session.target(uid, series_uid=series).series.series_uid == series
+
+
 def test_core_cannot_be_disabled():
     state = ToolsetState.from_setting("core,benchmark")
     with pytest.raises(ValueError, match="core"):

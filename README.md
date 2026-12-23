@@ -17,10 +17,11 @@ Agents start with [AGENTS.md](AGENTS.md) and the [active documentation index](do
 ## The instruments, the Reading Room, and the scoreboard
 
 ```bash
-./scripts/try-it.sh          # build a task pack, score the oracle, print harness configs
+./scripts/try-it.sh          # build synthetic CT, score the oracle and replay one task
+./scripts/try-it.sh --replay RUN_ID  # use any run ID printed above
+./scripts/try-it.sh --calibration    # accuracy by evidence grade, no model or spend
 radion mcp --transport stdio # the instruments, grouped into toolsets
 radion bench report          # regenerate docs/EVALUATION-AGENT.md
-radion bench calibration --pack phantom-chest-ct   # accuracy by evidence grade, no model, no spend
 ```
 
 * **Reading Room (`docs/READING-ROOM.md`):** a dark-by-default two-pane radiology

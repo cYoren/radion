@@ -415,7 +415,7 @@ def _pack_resolver(service):  # noqa: ANN001, ANN202
     if service is None:
         return None
 
-    def resolve(study_uid: str):
+    def resolve(study_uid: str, series_uid: str | None = None):
         from radion.bench.runtime import StudyMissing, load_task_target
 
         for pack in service.packs.values():
@@ -423,7 +423,7 @@ def _pack_resolver(service):  # noqa: ANN001, ANN202
                 if task.study != study_uid:
                     continue
                 try:
-                    return load_task_target(task.study, service.settings, pack)
+                    return load_task_target(task.study, service.settings, pack, series_uid=series_uid)
                 except StudyMissing:
                     return None
         return None

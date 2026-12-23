@@ -93,7 +93,7 @@ class HarnessSession:
         target_loader: Callable[[str], HarnessTarget] | None = None,
         evidence_loader: Callable[[str], dict | None] | None = None,
         data_class: Callable[[str], DataClass] | None = None,
-        pack_resolver: Callable[[str], Any] | None = None,
+        pack_resolver: Callable[[str, str | None], HarnessTarget | None] | None = None,
         on_call: Callable[..., Any] | None = None,
     ) -> None:
         self.settings = settings or get_settings()
@@ -126,7 +126,7 @@ class HarnessSession:
             return override
         if self._data_class is not None:
             return self._data_class(study_uid)
-        if self._pack_resolver is not None and self._pack_resolver(study_uid):
+        if self._pack_resolver is not None and self._pack_resolver(study_uid, None):
             # Task-pack studies are public by construction: they ship with the
             # pack, they are published datasets, and B1 runs on them with no
             # opt-in (ADR 0014).
@@ -210,9 +210,8 @@ class HarnessSession:
                 self._targets[cache_key] = loaded
                 return loaded
         if (
-            series_uid is None
-            and self._pack_resolver is not None
-            and (pack_target := self._pack_resolver(study_uid))
+            self._pack_resolver is not None
+            and (pack_target := self._pack_resolver(study_uid, series_uid))
         ):
             # A study inside a task pack is served from the pack, not from the
             # archive: a public pack must work on a machine with no PACS, and the
@@ -234,7 +233,7 @@ class HarnessSession:
         return target
 
     def is_pack_study(self, study_uid: str) -> bool:
-        return self._pack_resolver is not None and self._pack_resolver(study_uid) is not None
+        return self._pack_resolver is not None and self._pack_resolver(study_uid, None) is not None
 
     def evidence(self, study_uid: str) -> dict:
         if self._evidence_loader is not None:
