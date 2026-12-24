@@ -135,6 +135,13 @@ def test_missing_configured_permissions_file_refuses_calls(tmp_path, monkeypatch
     assert load_permissions().verb("get_study")[0] == "deny"
 
 
+def test_empty_configured_permissions_file_refuses_calls(tmp_path, monkeypatch):
+    path = tmp_path / "empty.yaml"
+    path.write_text("# no rules yet\n", encoding="utf-8")
+    monkeypatch.setenv("RADION_PERMISSIONS_FILE", str(path))
+    assert load_permissions().verb("get_study")[0] == "deny"
+
+
 def test_a_tool_in_several_toolsets_takes_the_strictest(tmp_path, monkeypatch):
     path = _write(tmp_path / "permissions.yaml", {"core": "allow", "functional": "ask"})
     monkeypatch.setenv("RADION_PERMISSIONS_FILE", str(path))

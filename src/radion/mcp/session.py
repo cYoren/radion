@@ -110,6 +110,8 @@ class HarnessSession:
         self._views: dict[tuple[str, str], ViewDescriptor] = {}
         self._study_views: dict[str, set[str]] = {}
         self._view_owners: dict[str, set[tuple[str, str]]] = {}
+        # Set by the agent runner while a remote model reads; see guard().
+        self.remote_model = False
         self._marks: dict[tuple[str, str], dict] = {}
         self._measurements: dict[str, Any] = {}
         self._measurement_study: dict[str, str] = {}
@@ -119,6 +121,7 @@ class HarnessSession:
         self._key_images: dict[str, KeyImage] = {}
         self._hinted: set[str] = set()
         self._jobs: dict[str, dict] = {}
+        self._job_studies: dict[str, str] = {}
         self.data_class_override: dict[str, DataClass] = {}
 
     # -- data class (ADR 0014) --------------------------------------------
@@ -152,8 +155,16 @@ class HarnessSession:
     def guard(
         self, study_uid: str, *, check_pixels: bool = True, series_uid: str | None = None,
     ) -> None:
-        """Refuse a study that may not be served, naming the rule and the setting."""
-        if self.data_class(study_uid) != "public" and not self.settings.mcp_allow_restricted:
+        """Refuse a study that may not be served, naming the rule and the setting.
+
+        Public studies are served to any client without a pixel check (ADR 0014
+        rule 2), except while ``remote_model`` is set: pixels then go to a remote
+        model, and every rendered series gets the burned-in check.
+        """
+        public = self.data_class(study_uid) == "public"
+        if public and not self.remote_model:
+            return
+        if not public and not self.settings.mcp_allow_restricted:
             raise StudyRefused(
                 "restricted_study",
                 (
@@ -185,7 +196,7 @@ class HarnessSession:
         self._hinted.add(study_uid)
 
     # -- jobs -------------------------------------------------------------
-    def start_job(self, tool: str, work: Callable[[], Any]) -> dict:
+    def start_job(self, tool: str, work: Callable[[], Any], *, study_uid: str | None = None) -> dict:
         """Run a slow tool and keep its result under a job id.
 
         A model-backed or whole-organ tool can outlive a client's timeout. The
@@ -195,6 +206,8 @@ class HarnessSession:
         """
         job_id = f"job_{hashlib.sha256(f'{tool}{time.time()}'.encode()).hexdigest()[:16]}"
         self._jobs[job_id] = {"job_id": job_id, "tool": tool, "status": "running"}
+        if study_uid is not None:
+            self._job_studies[job_id] = study_uid
         try:
             result = work()
         except Exception as exc:  # noqa: BLE001 - the job carries the failure
@@ -207,6 +220,10 @@ class HarnessSession:
         job = self._jobs.get(job_id)
         if job is None:
             raise HarnessError(f"unknown job {job_id!r}")
+        # The study may have been reclassified since the job ran: check again on every read.
+        study_uid = self._job_studies.get(job_id)
+        if study_uid is not None:
+            self.guard(study_uid, check_pixels=False)
         return job
 
     # -- studies ----------------------------------------------------------

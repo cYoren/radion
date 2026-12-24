@@ -1227,6 +1227,10 @@ def execute_study_run(
                     )
                 protocol_body = method_block(selected)
 
+            # A remote model gets every rendered series checked for burned-in text, not just the
+            # default one checked above; the flag is cleared when the read ends.
+            previous_remote = session.remote_model
+            session.remote_model = previous_remote or not endpoint.is_local
             try:
                 _run_llm_loop(
                     recorder,
@@ -1251,6 +1255,8 @@ def execute_study_run(
                     recorder.enforce_budget = False
                     if recorder.report is None:
                         _run_scripted_steps(recorder, study_uid, request_text=run.request)
+            finally:
+                session.remote_model = previous_remote
         else:
             _run_scripted_steps(recorder, study_uid, request_text=run.request)
     except RunnerCancelled as exc:

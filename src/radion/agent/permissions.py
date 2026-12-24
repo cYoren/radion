@@ -151,7 +151,11 @@ def load_permissions(
         )
 
     if raw is None:
-        return PermissionMap(path=target)
+        # An empty default file means no rules, like a missing one. An empty file that was
+        # named explicitly is treated like a missing one too: it fails closed.
+        if path is None and not os.environ.get(PERMISSIONS_FILE_ENV, "").strip():
+            return PermissionMap(path=target)
+        return PermissionMap(path=target, errors=(f"{target}: configured permissions file has no rules",))
     if not isinstance(raw, dict):
         return PermissionMap(
             path=target,
