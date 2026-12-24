@@ -296,7 +296,8 @@ class BenchService:
         task = self._task_for(stored)
         pack = self.packs[stored.pack_id]
         budget = task.budget or pack.meta.default_budget
-        live = OpenRun(run=stored, task=task, budget=budget, pack=pack)
+        last_seq = max((call.seq for call in self.ledger.calls(stored.run_id)), default=0)
+        live = OpenRun(run=stored, task=task, budget=budget, pack=pack, recorded_calls=last_seq)
         self._open[session_key] = live
         return live
 

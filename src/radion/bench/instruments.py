@@ -148,7 +148,7 @@ class _Instruments:
         self.service.report_usage(self.key, tokens_in=incoming, tokens_out=outgoing)
         self.remaining()
 
-    def dispatch(self, name: str, args: dict) -> tuple[dict, bytes | None]:
+    def dispatch(self, name: str, args: dict | None) -> tuple[dict, bytes | None]:
         self.remaining()
         live = self.live
         if live.recorded_calls >= self.settings.runner_max_calls:
@@ -167,6 +167,8 @@ class _Instruments:
             )
             return {"error": code}, None
 
+        if args is None:
+            return refuse("invalid_arguments")
         permissions = load_permissions(self.settings)
         if name not in self.methods or permissions.errors or permissions.verb(name)[0] != ALLOW:
             return refuse("tool_not_allowed")

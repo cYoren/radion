@@ -950,7 +950,14 @@ def _run_llm_loop(
         {"role": "user", "content": _runner_user_content(study_uid, request_text, protocol_body)},
     ]
 
-    def dispatch(name: str, args: dict) -> tuple[dict, bytes | None]:
+    def dispatch(name: str, args: dict | None) -> tuple[dict, bytes | None]:
+        if args is None:
+            recorder.check_budget()
+            result = {"error": "invalid_arguments"}
+            recorder._append(
+                name, {}, result, artifacts=(), images=0, ms=0.0, error_code="invalid_arguments"
+            )
+            return result, None
         if name == "list_studies" or args.get("study_uid", study_uid) != study_uid:
             return {
                 "error": "study_scope_violation",
@@ -989,7 +996,7 @@ def run_tool_loop(
     max_turns: int,
     before: Callable[[int], float],
     after: Callable[[int, dict], None],
-    dispatch: Callable[[str, dict], tuple[dict, bytes | None]],
+    dispatch: Callable[[str, dict | None], tuple[dict, bytes | None]],
     done: Callable[[], bool] = lambda: False,
     temperature: float = 0.1,
     max_tokens: int | None = None,
@@ -1054,10 +1061,8 @@ def run_tool_loop(
                 parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
             except (ValueError, TypeError):
                 parsed_args = None
-            if not isinstance(parsed_args, dict):
-                result, png = {"error": "invalid_arguments"}, None
-            else:
-                result, png = dispatch(t_name, parsed_args)
+            # Dispatch malformed calls too, so the refusal occupies a ledger sequence.
+            result, png = dispatch(t_name, parsed_args if isinstance(parsed_args, dict) else None)
             messages.append(
                 {
                     "role": "tool",

@@ -14,7 +14,7 @@ from radion.agent.runner import _run_llm_loop
 from radion.bench import instruments, subjects
 from radion.bench.build_phantom import build_phantom_pack
 from radion.bench.models import Budget
-from radion.bench.service import open_service
+from radion.bench.service import BenchService, open_service
 from radion.config import Settings
 
 SUBJECT = subjects.get_subject("model:openai/fixture")
@@ -144,6 +144,36 @@ def test_phantom_scoring_and_replay_are_isolated(service, model, monkeypatch, ki
     assert replay["differed"] == [] and replay["reproduced"] == replay["verified_by_rehash"] == 1
 
 
+@pytest.mark.parametrize("arguments", ['{"slice_index":', "[]"])
+def test_malformed_arguments_are_recorded_before_valid_call(service, model, arguments):
+    malformed = call("render_view")
+    malformed["function"]["arguments"] = arguments
+    model[1].extend([reply(malformed, call("render_view")), final(abstain=True)])
+    row = run(service)
+    trace = service.ledger.calls(row.run_id)
+    assert [(c.seq, c.tool, c.error_code) for c in trace] == [
+        (1, "render_view", "invalid_arguments"),
+        (2, "render_view", None),
+    ]
+    assert row.cost["calls"] == row.cost["images"] == 1
+    assert trace[1].result["view_id"]
+
+
+def test_reopened_run_continues_from_highest_ledger_sequence(service):
+    task = service.pack().tasks[0]
+    key = "resume"
+    run_id = service.start_task(task.id, "fixture", session_key=key)["run_id"]
+    first = service.record(key, tool="get_study", args={"study_uid": task.study})
+    # A sparse trace distinguishes the last sequence from the row count.
+    service.ledger.append_call(first.model_copy(update={"seq": 4}))
+    reopened = BenchService(service.settings, ledger=service.ledger, packs=service.packs)
+    assert reopened.open_for(key).run.run_id == run_id
+    reopened.record(key, tool="render_view", args={}, error_code="invalid_arguments", bill=False)
+    reopened.record(key, tool="get_study", args={"study_uid": task.study})
+    reopened.abandon(key)
+    assert [c.seq for c in service.ledger.calls(run_id)] == [1, 4, 5, 6]
+
+
 def test_rejections_do_not_overwrite_the_next_call(service, model, monkeypatch):
     requests, responses = model
     monkeypatch.setattr(
@@ -223,9 +253,11 @@ def test_reading_room_still_binds_study_and_records_each_turn(settings, model, t
     recorder = Mock(settings=settings, tokens=0, report=None, last_view_path=view)
     recorder.elapsed.return_value = 0
     recorder.call.return_value = {"view_id": "view1"}
+    malformed = call("render_view")
+    malformed["function"]["arguments"] = "{"
     responses.extend(
         [
-            reply(call("render_view"), call("render_view", study_uid="other")),
+            reply(malformed, call("render_view"), call("render_view", study_uid="other")),
             {"content": "finished"},
         ]
     )
@@ -236,6 +268,8 @@ def test_reading_room_still_binds_study_and_records_each_turn(settings, model, t
         endpoint=Endpoint("fixture", "http://localhost", ""),
     )
     recorder.call.assert_called_once_with("render_view", study_uid="bound")
+    recorder._append.assert_called_once()
+    assert recorder._append.call_args.kwargs["error_code"] == "invalid_arguments"
     assert recorder.tokens == 40 and recorder.record_event.call_count == 4
     assert "study_scope_violation" in json.dumps(requests[1])
     assert json.dumps(requests[1]).count("data:image/png;base64,") == 1
