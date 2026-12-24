@@ -325,7 +325,22 @@ Subjects are a registry (`radion bench subjects`). A paid subject
 (`model:<provider>/<model>`) is a **dry run by default**. It runs only when
 `--estimate-cost` was printed for the same subject, pack and task set (it
 leaves a receipt) **and** `--allow-spend` is given. An unpriced model, an
-unknown provider or a "pro"-tier model is refused outright. The live OpenAI-compatible vision adapter supports scalar and point tasks in the alone condition. Tool-using/other conditions require separate verified implementations and evidence; do not infer live results from adapter existence. Every priced entry must include the provider source and verification date; no runtime price fetching or remembered prices. An unknown price is never zero.
+unknown provider or a "pro"-tier model is refused outright. Every priced entry must include the provider source and verification date; no runtime price fetching or remembered prices. An unknown price is never zero.
+
+Model subjects default to `--condition alone` (a single vision prompt for scalar
+and point tasks). `--condition instruments --mode hints` selects the built-in
+tool loop. Use the same condition for the estimate and run. The estimate assumes
+prior images are sent again on subsequent turns. Remote instrument runs also
+require `RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION`. Private packs are refused.
+
+Protocol `radion.bench.instruments` version 1 requires a rendered view and a
+final JSON object containing a run-local `measurement_id` (scalar), a run-local
+`mask_id` (region), or `point_mm` (three patient coordinates). Only public tasks
+in hints mode include the structured target hint. The model never receives a
+score. `{"abstain":true}`, invalid answers and unsupported findings tasks are
+recorded as misses. A budget stop closes the run as `budget_exceeded`. The
+offline phantom tests verify this protocol with a simulated provider. Live
+model results require separate evidence.
 
 ## 15. Results page
 

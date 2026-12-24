@@ -175,6 +175,7 @@ class OpenRun:
     budget: Budget
     pack: Pack
     calls: int = 0
+    recorded_calls: int = 0
     images: int = 0
     image_bytes: int = 0
     tokens: int = 0
@@ -295,7 +296,8 @@ class BenchService:
         task = self._task_for(stored)
         pack = self.packs[stored.pack_id]
         budget = task.budget or pack.meta.default_budget
-        live = OpenRun(run=stored, task=task, budget=budget, pack=pack)
+        last_seq = max((call.seq for call in self.ledger.calls(stored.run_id)), default=0)
+        live = OpenRun(run=stored, task=task, budget=budget, pack=pack, recorded_calls=last_seq)
         self._open[session_key] = live
         return live
 
@@ -578,7 +580,7 @@ class BenchService:
         stored_result = stored if isinstance(stored, dict) else None
         call = BenchCall(
             run_id=live.run.run_id,
-            seq=live.calls + 1,
+            seq=live.recorded_calls + 1,
             tool=tool,
             args_digest=args_digest,
             args=args if isinstance(args, dict) else {"value": args},
@@ -589,6 +591,7 @@ class BenchService:
             ms=round(ms, 3),
             error_code=error_code,
         )
+        live.recorded_calls += 1
         if bill:
             live.calls += 1
             live.images += images
