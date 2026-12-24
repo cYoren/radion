@@ -4,7 +4,7 @@ name: Windows Store package
 # runner, starts the unpacked app once and reads one synthetic study through
 # it, then installs a test-signed copy the way a Store user gets it, starts
 # the installed app, runs the Windows App Certification Kit when the runner
-# has it, and keeps the unsigned .msix as a short-lived artifact.
+# has it, and keeps the unsigned .msix for 30 days, long enough to upload it to the Store.
 on:
   workflow_dispatch:
   push:
@@ -299,7 +299,7 @@ jobs:
         with:
           name: wack-report
           path: ${{ runner.temp }}\wack\report.xml
-          retention-days: 2
+          retention-days: 30
           if-no-files-found: ignore
       - name: Package details
         shell: pwsh
@@ -308,6 +308,6 @@ jobs:
         with:
           name: radion-msix
           path: C:\rmx\Radion-*.msix
-          retention-days: 2
+          retention-days: 30
           compression-level: 0
           if-no-files-found: error
