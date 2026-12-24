@@ -47,7 +47,7 @@ from radion.harness.report import DraftReport, ReportLine
 from radion.harness.report import draft_report as build_draft
 from radion.harness.segment import SegmentationResult, SegmentRequest
 from radion.harness.target import HarnessError, HarnessTarget
-from radion.mcp.session import HarnessSession
+from radion.mcp.session import HarnessSession, StudyRefused
 
 
 class WritesDisabled(RuntimeError):
@@ -119,20 +119,25 @@ class HarnessTools:
     # -- studies ----------------------------------------------------------
     def list_studies(self, limit: int = 30) -> list[dict]:
         rows = self.session.store.list_worklist(limit)
-        return [
-            {
-                "study_uid": row["study_uid"],
+        studies = []
+        for row in rows:
+            study_uid = row["study_uid"]
+            try:
+                self.session.guard(study_uid, check_pixels=False)
+            except StudyRefused:
+                continue
+            studies.append({
+                "study_uid": study_uid,
                 "description": row.get("description"),
                 "modality": row.get("modality"),
                 "body_region": row.get("body_region"),
                 "bundle_id": row.get("bundle_id"),
-                "data_class": self.session.data_class(row["study_uid"]),
-            }
-            for row in rows
-        ]
+                "data_class": self.session.data_class(study_uid),
+            })
+        return studies
 
     def get_study(self, study_uid: str) -> dict:
-        self.session.guard(study_uid)
+        self.session.guard(study_uid, check_pixels=False)
         if self.session.is_pack_study(study_uid):
             # A pack study is a published dataset, not a registered exam: it has
             # metadata and pixels but no archive row and no analysis run. Saying
@@ -325,7 +330,7 @@ class HarnessTools:
         phase: int | None = None,
         point_mm: tuple[float, float, float] | None = None,
     ) -> tuple[ViewDescriptor, Path]:
-        self.session.guard(study_uid)
+        self.session.guard(study_uid, series_uid=series_uid)
         if slice_index is None and overlay_observation:
             # Go to the slice the mask lives on, not the middle of the series.
             measured = self.session.mask_for_observation(study_uid, overlay_observation)
@@ -803,7 +808,8 @@ class HarnessTools:
             value_a, value_b, unit=unit, interval_days=interval_days, kind=kind
         )
         study = study_uid or "comparison"
-        return self._remember(study, result)
+        sources = self.session.measurement_sources((before_measurement_id, after_measurement_id))
+        return Measured(self.session.remember_measurement(study, result, sources=sources), result)
 
     # -- segmentation -----------------------------------------------------
     def segment_region(
@@ -944,11 +950,12 @@ class HarnessTools:
                 self.session.lookup_measurement(mid).model_dump(mode="json") for mid in ids
             ]
         result = calc.calculate(name, resolved)
-        return self._remember("calculation", result)
+        sources = self.session.measurement_sources(tuple(mid for ids in inputs.values() for mid in ids))
+        return Measured(self.session.remember_measurement("calculation", result, sources=sources), result)
 
     # -- evidence and writes ---------------------------------------------
     def get_evidence(self, study_uid: str) -> dict:
-        self.session.guard(study_uid)
+        self.session.guard(study_uid, check_pixels=False)
         evidence = self.session.evidence(study_uid)
         findings = [
             {

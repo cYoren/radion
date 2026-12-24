@@ -1372,7 +1372,7 @@ def build_server(
 
     @server.resource("radion://views/{name}", mime_type="image/png")
     def view_resource(name: str) -> bytes:
-        if not re.fullmatch(r"[0-9a-f]{64}\.png", name):
+        if not re.fullmatch(r"[0-9a-f]{64}\.png", name) or not session.may_read_view(name):
             raise ValueError("unknown view")
         path = session.views_dir() / name
         if not path.is_file():

@@ -2253,11 +2253,16 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
   const deidBtn = document.getElementById("btn-mark-deid");
   if (deidBtn) {
     deidBtn.addEventListener("click", function(){
+      const actor = window.prompt("Enter your name or reviewer ID to record this attestation.")?.trim();
+      if (!actor) return;
       fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/attest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ deidentified: true, actor: window.radionReviewer() }),
-      }).then(function(r){ if (r.ok) window.location.reload(); });
+        body: JSON.stringify({ deidentified: true, actor: actor }),
+      }).then(function(r){
+        if (r.ok) window.location.reload();
+        else window.alert("The attestation could not be recorded. Please try again.");
+      }).catch(function(){ window.alert("The attestation could not be recorded. Please try again."); });
     });
   }
 

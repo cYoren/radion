@@ -12,7 +12,7 @@ import pytest
 from radion.config import Settings
 from radion.dicom.ingest import DirectorySource
 from radion.harness import GroundingError, load_target
-from radion.mcp.session import HarnessSession
+from radion.mcp.session import HarnessSession, StudyRefused
 from radion.mcp.tools import HarnessTools, WritesDisabled
 from radion.storage.artifacts import ArtifactStore
 
@@ -70,6 +70,26 @@ def test_render_measure_and_propose_round_trip(session):
     assert "evidence_ref" in grounding["grounded_by"]
     assert "view_ref" in grounding["grounded_by"]
     assert "measurement_on_view" not in grounding["grounded_by"]  # mask has no view yet
+
+
+def test_session_applies_current_study_policy_to_cached_results(session, monkeypatch):
+    tools = HarnessTools(session)
+    first, second = "first", "second"
+    monkeypatch.setattr(session.store, "list_worklist", lambda limit: [
+        {"study_uid": first}, {"study_uid": second},
+    ])
+    view, _ = tools.render_view(first)
+    direct = session.remember_measurement(first, {"kind": "distance", "mm": 5.0})
+    unrelated = session.remember_measurement(second, {"kind": "distance", "mm": 5.0})
+    derived = session.remember_measurement("comparison", {"kind": "change"}, sources=frozenset({first, second}))
+    assert session.may_read_view(view.artifact)
+    session.data_class_override[first] = "restricted"
+    assert [item["study_uid"] for item in tools.list_studies()] == [second]
+    assert [item["measurement_id"] for item in tools.list_measurements()] == [unrelated]
+    assert not session.may_read_view(view.artifact)
+    for measurement_id in (direct, derived):
+        with pytest.raises(StudyRefused):
+            session.lookup_measurement(measurement_id)
 
 
 def test_measurement_on_a_view_counts_as_grounding(session):
@@ -489,3 +509,27 @@ def test_stdio_stdout_carries_only_protocol_messages(tmp_path):
     assert [message.get("id") for message in messages if message.get("id")] == [1, 2]
     # Logs still arrive, on stderr, where they belong.
     assert "MCP on stdio" in stderr_text
+
+
+def test_public_burned_in_study_serves_locally_but_not_to_a_remote_model(session, monkeypatch):
+    # ADR 0014 rule 2: public studies are served to any client. The burned-in check
+    # applies to a public study only while a remote model reads it.
+    monkeypatch.setattr("radion.mcp.session._burned_in_flag", lambda _target: "modality US")
+    uid = session.target("x").study.study_uid
+    session.guard(uid)
+    session.remote_model = True
+    with pytest.raises(StudyRefused):
+        session.guard(uid)
+    session.remote_model = False
+    session.data_class_override[uid] = "restricted"
+    with pytest.raises(StudyRefused):
+        session.guard(uid)
+
+
+def test_job_result_is_rechecked_when_read(session):
+    uid = session.target("x").study.study_uid
+    started = session.start_job("measure", lambda: {"ok": True}, study_uid=uid)
+    assert session.job(started["job_id"])["status"] == "done"
+    session.data_class_override[uid] = "restricted"
+    with pytest.raises(StudyRefused):
+        session.job(started["job_id"])

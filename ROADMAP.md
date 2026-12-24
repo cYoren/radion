@@ -49,3 +49,5 @@ native Windows validation and signing remain release gates. See the
 ## 6. Approve a real-exam workflow separately
 
 Before a real-exam pilot, decide and test de-identification (including pixels), encryption at rest, key ownership, retention and audit, and the local or remote provider policy. Document the decision and blocked integrations in the [harness reference](docs/HARNESS-PLAN.md). Until then, use synthetic or policy-approved public data for evaluation and desktop testing.
+
+The standalone console binds to loopback by default. The MCP session checks current study access for cached measurements and views. Remote model calls require both transmission and restricted-study opt-ins for restricted studies, and the existing burned-in check also runs for public studies before remote transmission. Synthetic privacy regressions live in `tests/test_mcp.py` and `tests/test_agent_permissions.py`.

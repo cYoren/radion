@@ -11,6 +11,8 @@
 name: radion
 
 x-radion-env: &radion-env
+  # The gateway and API use the private Compose network. Published ports bind to loopback.
+  RADION_HOST: 0.0.0.0
   RADION_DATABASE_URL: postgresql+psycopg://radion:${POSTGRES_PASSWORD:-radion}@db:5432/radion
   RADION_ARTIFACTS_DIR: /var/lib/radion/artifacts
   RADION_WORK_DIR: /var/lib/radion/work

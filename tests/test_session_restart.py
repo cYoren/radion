@@ -31,6 +31,7 @@ def wait_for(predicate, timeout=30):
 
 def test_restart_resumes_one_named_approval_without_repeating_model_or_tool(db_url, phantom_dir, tmp_path):
     permissions = tmp_path / "permissions.yaml"
+    permissions.write_text("core: allow\n", encoding="utf-8")
     requests = []
     release_model = threading.Event()
     sent_view = {}
@@ -131,7 +132,9 @@ def test_restart_resumes_one_named_approval_without_repeating_model_or_tool(db_u
                 study_uid = imported["study_uid"]
                 study_api = f"/api/v1/studies/{study_uid}"
                 study_ui = f"/ui/studies/{study_uid}"
-                checked(client.post(f"{study_api}/attest", json={"data_class": "public", "deidentified": True}))
+                denial = client.post(f"{study_api}/attest", json={"data_class": "public", "deidentified": True})
+                assert denial.status_code == 422
+                checked(client.post(f"{study_api}/attest", json={"data_class": "public", "deidentified": True, "actor": "test-reviewer"}))
                 checked(client.post(f"{study_api}/analyse?sync=true",
                                     json={"source": "directory", "path": str(phantom_dir)}))
                 run = checked(client.post(f"{study_api}/runs", json={"agent": "runner"}))["run_id"]

@@ -109,14 +109,19 @@ class HarnessSession:
         self._evidence_bundle: dict[str, str | None] = {}
         self._views: dict[tuple[str, str], ViewDescriptor] = {}
         self._study_views: dict[str, set[str]] = {}
+        self._view_owners: dict[str, set[tuple[str, str]]] = {}
+        # Set by the agent runner while a remote model reads; see guard().
+        self.remote_model = False
         self._marks: dict[tuple[str, str], dict] = {}
         self._measurements: dict[str, Any] = {}
         self._measurement_study: dict[str, str] = {}
+        self._measurement_sources: dict[str, frozenset[str]] = {}
         self._masks: dict[tuple[str, str], str] = {}
         self._mask_arrays: dict[tuple[str, str], Any] = {}
         self._key_images: dict[str, KeyImage] = {}
         self._hinted: set[str] = set()
         self._jobs: dict[str, dict] = {}
+        self._job_studies: dict[str, str] = {}
         self.data_class_override: dict[str, DataClass] = {}
 
     # -- data class (ADR 0014) --------------------------------------------
@@ -147,11 +152,19 @@ class HarnessSession:
             pass
         return "restricted"
 
-    def guard(self, study_uid: str) -> None:
-        """Refuse a study that may not be served, naming the rule and the setting."""
-        if self.data_class(study_uid) == "public":
+    def guard(
+        self, study_uid: str, *, check_pixels: bool = True, series_uid: str | None = None,
+    ) -> None:
+        """Refuse a study that may not be served, naming the rule and the setting.
+
+        Public studies are served to any client without a pixel check (ADR 0014
+        rule 2), except while ``remote_model`` is set: pixels then go to a remote
+        model, and every rendered series gets the burned-in check.
+        """
+        public = self.data_class(study_uid) == "public"
+        if public and not self.remote_model:
             return
-        if not self.settings.mcp_allow_restricted:
+        if not public and not self.settings.mcp_allow_restricted:
             raise StudyRefused(
                 "restricted_study",
                 (
@@ -161,8 +174,10 @@ class HarnessSession:
                 ),
                 setting="RADION_MCP_ALLOW_RESTRICTED",
             )
+        if not check_pixels:
+            return
         try:
-            target = self.target(study_uid)
+            target = self.target(study_uid, series_uid=series_uid)
         except HarnessError:
             return
         burned_in = _burned_in_flag(target)
@@ -181,7 +196,7 @@ class HarnessSession:
         self._hinted.add(study_uid)
 
     # -- jobs -------------------------------------------------------------
-    def start_job(self, tool: str, work: Callable[[], Any]) -> dict:
+    def start_job(self, tool: str, work: Callable[[], Any], *, study_uid: str | None = None) -> dict:
         """Run a slow tool and keep its result under a job id.
 
         A model-backed or whole-organ tool can outlive a client's timeout. The
@@ -191,6 +206,8 @@ class HarnessSession:
         """
         job_id = f"job_{hashlib.sha256(f'{tool}{time.time()}'.encode()).hexdigest()[:16]}"
         self._jobs[job_id] = {"job_id": job_id, "tool": tool, "status": "running"}
+        if study_uid is not None:
+            self._job_studies[job_id] = study_uid
         try:
             result = work()
         except Exception as exc:  # noqa: BLE001 - the job carries the failure
@@ -203,6 +220,10 @@ class HarnessSession:
         job = self._jobs.get(job_id)
         if job is None:
             raise HarnessError(f"unknown job {job_id!r}")
+        # The study may have been reclassified since the job ran: check again on every read.
+        study_uid = self._job_studies.get(job_id)
+        if study_uid is not None:
+            self.guard(study_uid, check_pixels=False)
         return job
 
     # -- studies ----------------------------------------------------------
@@ -289,9 +310,19 @@ class HarnessSession:
         # and one must not evict the other's descriptor.
         self._views[(study_uid, view.view_id)] = view
         self._study_views.setdefault(study_uid, set()).add(view.view_id)
+        self._view_owners.setdefault(view.artifact, set()).add((study_uid, view.series_uid))
         for mark in view.marks:
             self._marks[(study_uid, mark["mark_id"])] = mark
         return view
+
+    def may_read_view(self, artifact: str) -> bool:
+        for study_uid, series_uid in self._view_owners.get(artifact, ()):
+            try:
+                self.guard(study_uid, series_uid=series_uid)
+            except StudyRefused:
+                continue
+            return True
+        return False
 
     def view(self, study_uid: str, view_id: str) -> ViewDescriptor:
         stored = self._views.get((study_uid, view_id))
@@ -399,12 +430,15 @@ class HarnessSession:
         )
 
     # -- measurements -----------------------------------------------------
-    def remember_measurement(self, study_uid: str, measurement: Any) -> str:
+    def remember_measurement(
+        self, study_uid: str, measurement: Any, *, sources: frozenset[str] | None = None,
+    ) -> str:
         # The study is part of the key: identical payloads from two studies must
         # not collide and reassign ownership.
         payload = json.dumps(
             {
                 "study_uid": study_uid,
+                **({"sources": sorted(sources)} if sources else {}),
                 "measurement": measurement.model_dump(mode="json")
                 if hasattr(measurement, "model_dump")
                 else measurement,
@@ -416,7 +450,11 @@ class HarnessSession:
         measurement_id = f"meas_{digest}"
         self._measurements[measurement_id] = measurement
         self._measurement_study[measurement_id] = study_uid
+        self._measurement_sources[measurement_id] = sources or frozenset({study_uid})
         return measurement_id
+
+    def measurement_sources(self, measurement_ids: tuple[str, ...]) -> frozenset[str]:
+        return frozenset().union(*(self._measurement_sources[mid] for mid in measurement_ids))
 
     def measurement(self, study_uid: str, measurement_id: str) -> Any:
         if (
@@ -439,6 +477,8 @@ class HarnessSession:
             raise HarnessError(
                 f"measurement {measurement_id!r} belongs to another study; ids are scoped"
             )
+        for source in self._measurement_sources[measurement_id]:
+            self.guard(source, check_pixels=False)
         return self._measurements[measurement_id]
 
     def measurement_table(self, study_uid: str | None = None) -> list[dict]:
@@ -446,6 +486,11 @@ class HarnessSession:
         for measurement_id, measurement in self._measurements.items():
             owner = self._measurement_study.get(measurement_id)
             if study_uid and owner != study_uid:
+                continue
+            try:
+                for source in self._measurement_sources[measurement_id]:
+                    self.guard(source, check_pixels=False)
+            except StudyRefused:
                 continue
             payload = (
                 measurement.model_dump(mode="json")
