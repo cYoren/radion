@@ -12,7 +12,7 @@ import pytest
 from radion.config import Settings
 from radion.dicom.ingest import DirectorySource
 from radion.harness import GroundingError, load_target
-from radion.mcp.session import HarnessSession
+from radion.mcp.session import HarnessSession, StudyRefused
 from radion.mcp.tools import HarnessTools, WritesDisabled
 from radion.storage.artifacts import ArtifactStore
 
@@ -70,6 +70,26 @@ def test_render_measure_and_propose_round_trip(session):
     assert "evidence_ref" in grounding["grounded_by"]
     assert "view_ref" in grounding["grounded_by"]
     assert "measurement_on_view" not in grounding["grounded_by"]  # mask has no view yet
+
+
+def test_session_applies_current_study_policy_to_cached_results(session, monkeypatch):
+    tools = HarnessTools(session)
+    first, second = "first", "second"
+    monkeypatch.setattr(session.store, "list_worklist", lambda limit: [
+        {"study_uid": first}, {"study_uid": second},
+    ])
+    view, _ = tools.render_view(first)
+    direct = session.remember_measurement(first, {"kind": "distance", "mm": 5.0})
+    unrelated = session.remember_measurement(second, {"kind": "distance", "mm": 5.0})
+    derived = session.remember_measurement("comparison", {"kind": "change"}, sources=frozenset({first, second}))
+    assert session.may_read_view(view.artifact)
+    session.data_class_override[first] = "restricted"
+    assert [item["study_uid"] for item in tools.list_studies()] == [second]
+    assert [item["measurement_id"] for item in tools.list_measurements()] == [unrelated]
+    assert not session.may_read_view(view.artifact)
+    for measurement_id in (direct, derived):
+        with pytest.raises(StudyRefused):
+            session.lookup_measurement(measurement_id)
 
 
 def test_measurement_on_a_view_counts_as_grounding(session):

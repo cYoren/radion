@@ -109,9 +109,11 @@ class HarnessSession:
         self._evidence_bundle: dict[str, str | None] = {}
         self._views: dict[tuple[str, str], ViewDescriptor] = {}
         self._study_views: dict[str, set[str]] = {}
+        self._view_owners: dict[str, set[tuple[str, str]]] = {}
         self._marks: dict[tuple[str, str], dict] = {}
         self._measurements: dict[str, Any] = {}
         self._measurement_study: dict[str, str] = {}
+        self._measurement_sources: dict[str, frozenset[str]] = {}
         self._masks: dict[tuple[str, str], str] = {}
         self._mask_arrays: dict[tuple[str, str], Any] = {}
         self._key_images: dict[str, KeyImage] = {}
@@ -147,11 +149,11 @@ class HarnessSession:
             pass
         return "restricted"
 
-    def guard(self, study_uid: str) -> None:
+    def guard(
+        self, study_uid: str, *, check_pixels: bool = True, series_uid: str | None = None,
+    ) -> None:
         """Refuse a study that may not be served, naming the rule and the setting."""
-        if self.data_class(study_uid) == "public":
-            return
-        if not self.settings.mcp_allow_restricted:
+        if self.data_class(study_uid) != "public" and not self.settings.mcp_allow_restricted:
             raise StudyRefused(
                 "restricted_study",
                 (
@@ -161,8 +163,10 @@ class HarnessSession:
                 ),
                 setting="RADION_MCP_ALLOW_RESTRICTED",
             )
+        if not check_pixels:
+            return
         try:
-            target = self.target(study_uid)
+            target = self.target(study_uid, series_uid=series_uid)
         except HarnessError:
             return
         burned_in = _burned_in_flag(target)
@@ -289,9 +293,19 @@ class HarnessSession:
         # and one must not evict the other's descriptor.
         self._views[(study_uid, view.view_id)] = view
         self._study_views.setdefault(study_uid, set()).add(view.view_id)
+        self._view_owners.setdefault(view.artifact, set()).add((study_uid, view.series_uid))
         for mark in view.marks:
             self._marks[(study_uid, mark["mark_id"])] = mark
         return view
+
+    def may_read_view(self, artifact: str) -> bool:
+        for study_uid, series_uid in self._view_owners.get(artifact, ()):
+            try:
+                self.guard(study_uid, series_uid=series_uid)
+            except StudyRefused:
+                continue
+            return True
+        return False
 
     def view(self, study_uid: str, view_id: str) -> ViewDescriptor:
         stored = self._views.get((study_uid, view_id))
@@ -399,12 +413,15 @@ class HarnessSession:
         )
 
     # -- measurements -----------------------------------------------------
-    def remember_measurement(self, study_uid: str, measurement: Any) -> str:
+    def remember_measurement(
+        self, study_uid: str, measurement: Any, *, sources: frozenset[str] | None = None,
+    ) -> str:
         # The study is part of the key: identical payloads from two studies must
         # not collide and reassign ownership.
         payload = json.dumps(
             {
                 "study_uid": study_uid,
+                **({"sources": sorted(sources)} if sources else {}),
                 "measurement": measurement.model_dump(mode="json")
                 if hasattr(measurement, "model_dump")
                 else measurement,
@@ -416,7 +433,11 @@ class HarnessSession:
         measurement_id = f"meas_{digest}"
         self._measurements[measurement_id] = measurement
         self._measurement_study[measurement_id] = study_uid
+        self._measurement_sources[measurement_id] = sources or frozenset({study_uid})
         return measurement_id
+
+    def measurement_sources(self, measurement_ids: tuple[str, ...]) -> frozenset[str]:
+        return frozenset().union(*(self._measurement_sources[mid] for mid in measurement_ids))
 
     def measurement(self, study_uid: str, measurement_id: str) -> Any:
         if (
@@ -439,6 +460,8 @@ class HarnessSession:
             raise HarnessError(
                 f"measurement {measurement_id!r} belongs to another study; ids are scoped"
             )
+        for source in self._measurement_sources[measurement_id]:
+            self.guard(source, check_pixels=False)
         return self._measurements[measurement_id]
 
     def measurement_table(self, study_uid: str | None = None) -> list[dict]:
@@ -446,6 +469,11 @@ class HarnessSession:
         for measurement_id, measurement in self._measurements.items():
             owner = self._measurement_study.get(measurement_id)
             if study_uid and owner != study_uid:
+                continue
+            try:
+                for source in self._measurement_sources[measurement_id]:
+                    self.guard(source, check_pixels=False)
+            except StudyRefused:
                 continue
             payload = (
                 measurement.model_dump(mode="json")

@@ -1203,11 +1203,8 @@ def execute_study_run(
                     "RADION_LLM_ALLOW_EXTERNAL_TRANSMISSION=true to allow pixels to "
                     "leave this machine (ADR 0012).",
                 )
-            dclass = study_data_class
-            if dclass != "public" and not endpoint.is_local:
-                if not (
-                    settings.mcp_allow_restricted or settings.llm_allow_external_transmission
-                ):
+            if not endpoint.is_local:
+                if study_data_class != "public" and not local_settings.mcp_allow_restricted:
                     raise RunnerRefused(
                         "restricted_study",
                         "Restricted study: set RADION_MCP_ALLOW_RESTRICTED=true before "
@@ -1217,7 +1214,7 @@ def execute_study_run(
                 if burned:
                     raise RunnerRefused(
                         "burned_in_text",
-                        f"Restricted study blocked even with opt-in: {burned} (ADR 0014).",
+                        f"Study blocked for remote transmission: {burned} (ADR 0014).",
                     )
 
             protocol_body: str | None = None

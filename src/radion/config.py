@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     providers_file: Path | None = None
 
     # -- server -----------------------------------------------------------
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8811
     # -- MCP --------------------------------------------------------------
     mcp_allow_writes: bool = False

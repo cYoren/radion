@@ -13,10 +13,8 @@ Three deliberate properties:
   never grants what the session's own gates refuse (``WritesDisabled``, ADR 0014
   restricted studies, the API-key and writes flags): the guard runs *before* the
   tool and the tool still enforces its own rules.
-* **Unknown keys never crash.** A toolset this build does not know, or a value
-  that is not one of the three verbs, is recorded in
-  :attr:`PermissionMap.errors` (named, with the file path) and ignored. The rest
-  of the file still applies.
+* **Invalid files close access.** A malformed file, unknown toolset, or invalid
+  verb is listed in :attr:`PermissionMap.errors` and blocks calls until fixed.
 * **``ask`` pauses the run.** :class:`ApprovalBroker` holds one pending question
   per run, the reading room answers it over its own console endpoint, and the
   runner waits on a thread event with a bounded timeout. An approval is
@@ -101,9 +99,10 @@ class PermissionMap:
     def verb(self, tool_name: str) -> tuple[str, str | None]:
         """The permission for one tool and the toolset that imposed it.
 
-        A tool in several toolsets takes the strictest of them. A tool this
-        build does not list is ``allow``.
+        A tool in several toolsets takes the strictest of them.
         """
+        if self.errors:
+            return DENY, None
         best: tuple[str, str] | None = None
         for owner in TOOL_TO_TOOLSETS.get(tool_name, ()):
             value = self.rules.get(owner)
@@ -119,7 +118,7 @@ class PermissionMap:
             {
                 "name": name,
                 "tools": list(members),
-                "permission": self.rules.get(name, _UNLISTED),
+                "permission": DENY if self.errors else self.rules.get(name, _UNLISTED),
                 "listed": name in self.rules,
             }
             for name, members in TOOLSETS.items()
@@ -139,12 +138,13 @@ def load_permissions(
 ) -> PermissionMap:
     """Read ``permissions.yaml``. A missing file means every toolset is ``allow``."""
     target = Path(path) if path is not None else permissions_path(settings)
-    if not target.is_file():
-        return PermissionMap(path=target)
-
     try:
         raw = yaml.safe_load(target.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except FileNotFoundError:
+        if path is None and not os.environ.get(PERMISSIONS_FILE_ENV, "").strip():
+            return PermissionMap(path=target)
+        return PermissionMap(path=target, errors=(f"{target}: configured permissions file is missing",))
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return PermissionMap(
             path=target,
             errors=(f"{target}: cannot read the permissions file ({exc})",),
@@ -412,15 +412,17 @@ def check_permission(
         return None
 
     if verb == DENY:
+        message = (
+            f"Tool calls are blocked until the permissions file at {permission.path} is corrected."
+            if permission.errors
+            else f"The {toolset!r} toolset is set to deny in {permission.path}. {tool_name} was not run."
+        )
         return {
             "code": "permission_denied",
             "permission": DENY,
             "tool": tool_name,
             "toolset": toolset,
-            "message": (
-                f"The {toolset!r} toolset is set to deny in {permission.path}. "
-                f"{tool_name} was not run."
-            ),
+            "message": message,
         }
 
     if toolset is None:  # pragma: no cover - ask can only come from a listed toolset

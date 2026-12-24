@@ -168,7 +168,7 @@ writes one behaves exactly as it did before.
 |---|---|---|
 | `providers.yaml` | providers with `id`, `label`, `kind` (`local`/`remote`), `base_url`, `models`, `api_key_env` | the reading room's model picker; the run records `runner:<provider>/<model>` in the trace |
 | `protocols/*.md` | Agent Skills frontmatter (`name`, `description`) plus a method body | the list of read methods; a site file overrides a packaged one of the same name |
-| `permissions.yaml` | toolset -> `allow` / `ask` / `deny` | what the agent may call without asking; unlisted means `allow` |
+| `permissions.yaml` | toolset -> `allow` / `ask` / `deny` | valid rules decide what the agent may call. Unlisted toolsets in a valid file use `allow`. A malformed file or missing explicitly configured file blocks calls until corrected. |
 
 `RADION_PROVIDERS_FILE`, `RADION_PROTOCOLS_DIR`, `RADION_PERMISSIONS_FILE` and
 `RADION_PERMISSION_TIMEOUT_S` override the locations and the wait.

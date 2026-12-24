@@ -93,7 +93,8 @@ def _recorder(settings, broker: ApprovalBroker | None = None):  # noqa: ANN001, 
 
 
 def test_no_file_means_every_toolset_is_allowed(tmp_path, monkeypatch, settings):
-    monkeypatch.setenv("RADION_PERMISSIONS_FILE", str(tmp_path / "absent.yaml"))
+    monkeypatch.delenv("RADION_PERMISSIONS_FILE", raising=False)
+    monkeypatch.setattr("radion.agent.permissions.platform_paths.data_root", lambda: tmp_path)
     monkeypatch.delenv("RADION_PERMISSION_TIMEOUT_S", raising=False)
 
     permissions = load_permissions()
@@ -124,8 +125,14 @@ def test_unknown_keys_and_bad_values_are_named_errors_not_crashes(tmp_path, monk
     assert len(permissions.errors) == 2
     assert any("unknown toolset 'not_a_toolset'" in error for error in permissions.errors)
     assert any("'anatomy' is 'maybe'" in error for error in permissions.errors)
-    # The valid entries still apply, and nothing raised.
     assert permissions.verb("get_study")[0] == "deny"
+    assert permissions.verb("measure_histogram")[0] == "deny"
+    assert all(row["permission"] == "deny" for row in permissions.rows())
+
+
+def test_missing_configured_permissions_file_refuses_calls(tmp_path, monkeypatch):
+    monkeypatch.setenv("RADION_PERMISSIONS_FILE", str(tmp_path / "absent.yaml"))
+    assert load_permissions().verb("get_study")[0] == "deny"
 
 
 def test_a_tool_in_several_toolsets_takes_the_strictest(tmp_path, monkeypatch):
@@ -350,7 +357,8 @@ def test_console_reads_the_map_and_answers_a_pending_question(permission_client)
     assert body["rules"] == {"core": "ask"}
     assert any("unknown toolset" in error for error in body["errors"])
     assert {row["name"] for row in body["rows"]} >= {"core", "anatomy", "benchmark"}
-    assert next(row for row in body["rows"] if row["name"] == "core")["permission"] == "ask"
+    assert next(row for row in body["rows"] if row["name"] == "core")["permission"] == "deny"
+    _write(permissions_file, {"core": "ask"})
 
     run_id = "run_console_ask"
     broker = BROKER

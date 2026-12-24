@@ -894,7 +894,10 @@ def create_app() -> FastAPI:
     def api_attest_study(study_uid: str, payload: dict) -> dict:
         if state["store"].get_study(study_uid) is None:
             raise HTTPException(status_code=404, detail="unknown study")
-        actor = str(payload.get("actor") or "admin").strip()
+        actor = payload.get("actor")
+        if not isinstance(actor, str) or not actor.strip():
+            raise HTTPException(status_code=422, detail="an explicit attestation actor is required")
+        actor = actor.strip()
         dc = payload.get("data_class")
         if dc is not None and dc not in ("public", "restricted"):
             raise HTTPException(status_code=422, detail="data_class must be 'public' or 'restricted'")
