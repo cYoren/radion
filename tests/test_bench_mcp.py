@@ -9,6 +9,7 @@ only in a manual run.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -165,6 +166,7 @@ def test_missing_pack_study_never_falls_back_to_archive(service, monkeypatch):
 
 def test_private_nifti_invalid_series_uid_raises_study_missing(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
     from radion.bench.runtime import StudyMissing, load_task_target
     from radion.config import Settings
 
@@ -241,7 +243,35 @@ def test_a_toolset_can_be_enabled_and_announces_a_change(service):
     enabled = {row["name"] for row in flat if row.get("enabled")}
     assert "core" in enabled
     # Anatomy is off in this server, so enabling it must announce the change.
-    _call(server, "enable_toolset", {"name": "anatomy"})
+    import anyio
+
+    before = {t.name for t in anyio.run(server.list_tools)}
+    assert "anatomy" not in enabled
+    # Anatomy is declared but not built here: enabling it is refused, not faked.
+    payloads, error = _call(server, "enable_toolset", {"name": "anatomy"})
+    assert error, payloads
+    assert "nothing was enabled" in json.dumps(payloads)
+
+    # Issue #18: enabling a real toolset must add its tools, not only say so.
+    narrow = build_server(
+        service=open_service(service.settings.model_copy(update={"mcp_toolsets": "core"}))
+    )
+    before = {t.name for t in anyio.run(narrow.list_tools)}
+    hidden = [t for t in TOOLSETS["benchmark"] if t not in before]
+    assert hidden, "the benchmark toolset is off in a core-only server"
+    server = narrow
+    payloads, error = _call(server, "enable_toolset", {"name": "benchmark"})
+    assert not error, payloads
+    after = {t.name for t in anyio.run(server.list_tools)}
+    assert set(hidden) <= after
+
+
+def test_enabling_an_unknown_toolset_is_an_error_not_a_success(service):
+    from radion.mcp.server import build_server
+
+    server = build_server(service=service)
+    payloads, error = _call(server, "enable_toolset", {"name": "no-such-toolset"})
+    assert error
 
 
 # -- the four benchmark tools ---------------------------------------------
@@ -383,6 +413,32 @@ def test_a_run_records_every_call_in_order(service):
     assert calls[0].tool == "render_view"
     assert calls[1].args == {"p1": [0, 0, 0]}
     service.abandon("ledger", note="test teardown")
+
+
+def test_an_unexpected_tool_crash_is_recorded_in_the_trace(service, monkeypatch):
+    """Issue #18: a call that crashed is a step of the run, not a gap in it."""
+    from radion.mcp.server import build_server
+    from radion.mcp.tools import HarnessTools
+
+    def crash(self, *args, **kwargs):
+        raise ZeroDivisionError("bug in renderer")
+
+    monkeypatch.setattr(HarnessTools, "render_view", crash)
+    server = build_server(service=service)
+    task = next(
+        task for task in service.pack("phantom-chest-ct").tasks if task.skill == "locate"
+    )
+    opened = service.start_task(task.id, "mcp-crash", session_key="default", mode="no_hints")
+    try:
+        # The SDK may surface the crash as an error result or as an exception.
+        with contextlib.suppress(Exception):
+            _call(server, "render_view", {"study_uid": opened["study_uid"], "slice_index": 1})
+        calls = service.ledger.calls(opened["run_id"])
+        crashed = [call for call in calls if call.tool == "render_view"]
+        assert crashed, [call.tool for call in calls]
+        assert "ZeroDivisionError" in json.dumps(crashed[-1].result)
+    finally:
+        service.abandon("default", note="test teardown")
 
 
 def test_replay_of_a_recorded_run_compares_digests(service):

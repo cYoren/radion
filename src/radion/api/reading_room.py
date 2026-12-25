@@ -406,6 +406,9 @@ def build_study_report_draft(
     active_run: BenchRun | None = None
     if run_id:
         active_run = ledger.get_run(run_id)
+        if active_run is not None and active_run.study_uid and active_run.study_uid != study_uid:
+            # Another study's read must never supply this study's findings.
+            raise ValueError(f"run {run_id} belongs to another study, not {study_uid}")
     elif runs:
         active_run = runs[0]
 
@@ -551,6 +554,10 @@ def build_study_report_draft(
     return {
         "study_uid": study_uid,
         "run_id": active_run.run_id if active_run else None,
+        # The analysis result this draft was read against. Signing echoes it
+        # back, so a re-analysis that lands while the reviewer reads cannot be
+        # signed in their name (see the report save endpoint).
+        "result": analysis_result_version(store, study_uid),
         "exam_type": chosen_exam,
         "language": tpl.get("resolved", language),
         "title": tpl["title"],
@@ -562,6 +569,27 @@ def build_study_report_draft(
         "sections": rendered_sections,
         "impression": impression_lines,
         "saved": saved,
+    }
+
+
+def analysis_result_version(store: Store, study_uid: str) -> dict | None:
+    """``{"bundle_id", "evidence_digest"}`` of the study's latest analysis, if any."""
+    latest_run = getattr(store, "latest_run", None)
+    latest = latest_run(study_uid) if latest_run is not None else None
+    evidence = (latest or {}).get("evidence")
+    if not isinstance(evidence, dict):
+        return None
+    digest = latest.get("evidence_digest")
+    if not digest:
+        from radion.domain.evidence import EvidenceBundle
+
+        try:
+            digest = EvidenceBundle.model_validate(evidence).evidence_digest
+        except Exception:  # noqa: BLE001 - an unreadable bundle has no version to sign
+            digest = None
+    return {
+        "bundle_id": evidence.get("bundle_id") or latest.get("bundle_id"),
+        "evidence_digest": digest,
     }
 
 

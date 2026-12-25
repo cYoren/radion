@@ -23,6 +23,12 @@ Decisions worth naming (they are the reason the file is small):
   between two weeks means something.
 * **A study without an analysis is counted, not dropped.** "I exported 50 and
   48 had results" is information; a silent 48 is not.
+* **Review state travels with every row.** A machine finding nobody has read
+  says ``unreviewed``; one a reviewer rejected is left out (and counted), and
+  ``report_status`` says whether a named reviewer signed this exact result. A
+  spreadsheet must never make an unread finding look like a released one.
+* **Cells cannot become formulas.** Text that a spreadsheet would execute
+  (leading ``=``, ``+``, ``-``, ``@``, tab or CR) is prefixed with ``'``.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ from __future__ import annotations
 import csv
 import json
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -63,6 +69,15 @@ FINDING_COLUMNS: tuple[str, ...] = (
     "value",
     "unit",
     "slice_index",
+    "review_status",
+    "reviewer",
+    "report_status",
+)
+
+#: Said once in every JSON export, and implied by ``review_status`` per row.
+DISCLAIMER = (
+    "Machine-generated research output. Rows marked unreviewed have not been read by a "
+    "radiologist; only report_status 'signed' means a named reviewer signed this exact result."
 )
 
 
@@ -83,6 +98,10 @@ class StudyExport:
     modality: str | None = None
     body_region: str | None = None
     evidence: dict | None = None
+    #: finding id -> newest review row (``action``, ``reviewer``).
+    reviews: dict[str, dict] = field(default_factory=dict)
+    #: ``signed`` when a named reviewer signed this exact bundle, else ``unsigned``.
+    report_status: str = "unsigned"
 
     @property
     def has_analysis(self) -> bool:
@@ -127,7 +146,8 @@ def collect_studies(
             if row is None:
                 missing.append(study_uid)
                 continue
-            studies.append(_study_export(row, _latest_evidence(store, study_uid)))
+            run = store.latest_run(study_uid) or {}
+            studies.append(_study_export(row, run.get("evidence"), store, run.get("evidence_digest")))
         if missing:
             raise BatchExportError("unknown study uid(s): " + ", ".join(missing))
         return studies
@@ -141,24 +161,68 @@ def collect_studies(
         # A worklist row already names its latest run, so an unanalysed study
         # costs no second query.
         bundle_id = row.get("bundle_id")
-        evidence = (store.get_run(bundle_id) or {}).get("evidence") if bundle_id else None
-        studies.append(_study_export(row, evidence))
+        run = (store.get_run(bundle_id) or {}) if bundle_id else {}
+        studies.append(_study_export(row, run.get("evidence"), store, run.get("evidence_digest")))
     return studies
 
 
-def _latest_evidence(store: Any, study_uid: str) -> dict | None:
-    """The study's latest evidence, or None when it has never been analysed."""
-    return (store.latest_run(study_uid) or {}).get("evidence")
-
-
-def _study_export(row: dict, evidence: dict | None) -> StudyExport:
+def _study_export(
+    row: dict, evidence: dict | None, store: Any = None, stored_digest: str | None = None
+) -> StudyExport:
+    study_uid = str(row.get("study_uid") or "")
     return StudyExport(
-        study_uid=str(row.get("study_uid") or ""),
+        study_uid=study_uid,
         description=_text(row.get("description")),
         modality=_text(row.get("modality")),
         body_region=_text(row.get("body_region")),
         evidence=evidence,
+        reviews=_reviews(store, study_uid),
+        report_status=_report_status(store, study_uid, evidence, stored_digest),
     )
+
+
+def _reviews(store: Any, study_uid: str) -> dict[str, dict]:
+    """Newest review per finding id for this study (an empty map if the store has none)."""
+    list_reviews = getattr(store, "list_reviews", None)
+    if list_reviews is None or not study_uid:
+        return {}
+    newest: dict[str, dict] = {}
+    for review in list_reviews(study_uid=study_uid, limit=10_000) or ():
+        finding_id = str(review.get("finding_id") or "")
+        if finding_id and finding_id not in newest:  # rows come newest first
+            newest[finding_id] = review
+    return newest
+
+
+def _report_status(
+    store: Any, study_uid: str, evidence: dict | None, stored_digest: str | None = None
+) -> str:
+    get_report = getattr(store, "get_study_report", None)
+    if get_report is None or not evidence:
+        return "unsigned"
+    report = get_report(study_uid) or {}
+    if report.get("status") != "signed" or report.get("signed_bundle_id") != evidence.get("bundle_id"):
+        return "unsigned"
+    from radion.storage.db import signing_name_problem
+
+    if signing_name_problem(report.get("signed_by")):
+        # A placeholder such as "dr.local" signed before that was refused: the
+        # release gate does not count it (release_for), so neither does this.
+        return "unsigned"
+    # Same bundle id is not enough: a re-analysis can replace the stored result
+    # under that id, and the signature covers only the digest that was read.
+    # The digest is the one of the evidence exported here; a stored digest that
+    # disagrees with it means the row was changed under its recorded digest.
+    from radion.domain.evidence import EvidenceBundle
+
+    try:
+        computed = EvidenceBundle.model_validate(evidence).evidence_digest
+    except Exception:  # noqa: BLE001 - fall back to the digest recorded with the run
+        computed = None
+    if computed and stored_digest and computed != stored_digest:
+        return "unsigned"
+    digest = computed or stored_digest
+    return "signed" if digest and report.get("signed_digest") == digest else "unsigned"
 
 
 # ---------------------------------------------------------------------------
@@ -182,9 +246,24 @@ def finding_records(studies: Iterable[StudyExport]) -> list[dict]:
             if isinstance(obs, dict) and obs.get("id")
         }
         for finding in _findings(evidence):
-            records.append(_finding_record(study, evidence, finding, observations))
+            review = study.reviews.get(str(finding.get("id") or ""))
+            if review and review.get("action") == "reject":
+                continue  # a reviewer said this finding is wrong
+            records.append(_finding_record(study, evidence, finding, observations, review))
     records.sort(key=_sort_key)
     return records
+
+
+def rejected_count(studies: Iterable[StudyExport]) -> int:
+    return sum(
+        1
+        for study in studies
+        for finding in study.findings
+        if (study.reviews.get(str(finding.get("id") or "")) or {}).get("action") == "reject"
+    )
+
+
+_REVIEW_STATUS = {"accept": "accepted", "correct": "corrected"}
 
 
 def _findings(evidence: dict | None) -> list[dict]:
@@ -196,6 +275,7 @@ def _finding_record(
     evidence: dict,
     finding: dict,
     observations: dict[str, dict],
+    review: dict | None = None,
 ) -> dict:
     concept = _mapping(finding.get("concept"))
     confidence = _mapping(finding.get("consensus_confidence"))
@@ -236,6 +316,9 @@ def _finding_record(
         "value": quantity.get("value"),
         "unit": quantity.get("unit"),
         "slice_index": _slice_index(observation),
+        "review_status": _REVIEW_STATUS.get(str((review or {}).get("action")), "unreviewed"),
+        "reviewer": (review or {}).get("reviewer"),
+        "report_status": study.report_status,
     }
     # Every column must exist even when the evidence has nothing to say, so the
     # CSV writer never has to guess and a spreadsheet never sees a shifted row.
@@ -296,6 +379,7 @@ def build_payload(
     records = finding_records(ordered)
     return {
         "generated_at": (generated_at or datetime.now(UTC)).isoformat(),
+        "disclaimer": DISCLAIMER,
         "filters": dict(filters or {}),
         "studies": [
             {
@@ -306,6 +390,7 @@ def build_payload(
                 "run_id": (study.evidence or {}).get("bundle_id"),
                 "has_analysis": study.has_analysis,
                 "findings": len(study.findings),
+                "report_status": study.report_status,
             }
             for study in ordered
         ],
@@ -314,6 +399,7 @@ def build_payload(
             "studies": len(ordered),
             "studies_without_analysis": sum(1 for study in ordered if not study.has_analysis),
             "findings": len(records),
+            "rejected_excluded": rejected_count(ordered),
         },
     }
 
@@ -368,7 +454,14 @@ def _cell(value: Any) -> str:
         return ""
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, str) and value[:1] in _FORMULA_PREFIXES:
+        # Excel, LibreOffice and Sheets run a cell that starts like this as a
+        # formula; a finding text or study description must stay text.
+        return "'" + value
     return str(value)
+
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def resolve_format(path: str | Path, fmt: str | None) -> str:
@@ -424,6 +517,7 @@ def export_batch(
         "studies": len(studies),
         "studies_without_analysis": sum(1 for study in studies if not study.has_analysis),
         "findings": len(records),
+        "rejected_excluded": rejected_count(studies),
     }
 
 

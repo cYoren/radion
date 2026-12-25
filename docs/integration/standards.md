@@ -1,6 +1,6 @@
 # Standards: what we emit and why
 
-Status: current. Owner: standards emitted and why (DICOM SEG/SR). Last verified: 2026-12-23 (head read in docs cleanup batch 2, not re-verified line by line against code or live systems). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
+Status: current. Owner: standards emitted and why (DICOM SEG/SR). Last verified: 2026-12-25 (SR release state checked against code; the rest as read in docs cleanup batch 2). Supersedes: none recorded. Expiry: review when the owning code, adapter or upstream version changes. Index entry: `../README.md`.
 
 ## DICOM SEG
 
@@ -32,6 +32,24 @@ shape OHIF renders as measurements. Per measurement group:
 * algorithm name/version/family,
 * measurements with UCUM units and a derivation code where one exists,
 * source image references.
+
+**Release state (issue #15, 2026-12-25).** The SR is written
+`PreliminaryFlag=PRELIMINARY`, `VerificationFlag=UNVERIFIED`, with a series
+description starting `PRELIMINARY`, unless a named reviewer signed the study
+report against this exact result (bundle id and evidence digest, see
+`release_for` in `src/radion/service.py`). Only then is it `FINAL` and
+`VERIFIED`, with the reviewer as `VerifyingObserverName`. A placeholder name
+("dr.local", "local-reviewer" and the like, also behind a title such as
+"Dr.") or a bare title cannot sign; a signature binds to the result the study
+page rendered, and the page reloads when the stored result changes. A FINAL SR leaves out
+findings the reviewer rejected and findings the reviewer corrected (their
+machine measurement is what was corrected; the corrected value is in the
+signed report text); when a corrected finding is left out the SR is
+`CompletionFlag=PARTIAL`. A draft report save never sends anything to the
+archive; signing does. SEG and SR SOP and series UIDs are derived from the
+bundle and its evidence digest (and, for the SR, from its release state), and
+a SEG's series number from its place among the bundle's segmentations, so a
+retried job sends the same objects again instead of duplicates.
 
 There is no standard TID 1500 item for a probability; we do not invent one.
 Calibrated probabilities live in the JSON evidence bundle and the SEG

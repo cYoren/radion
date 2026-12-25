@@ -77,12 +77,7 @@ def build_report(
         id=report_id,
         study_uid=bundle.study.study_uid,
         generated_at=utcnow(),
-        engine=ReportEngine(
-            kind="rules",
-            name="radion.rules",
-            version=RULES_VERSION,
-            external_transmission=False,
-        ),
+        engine=_engine(narrative),
         sections=tuple(sections),
         impression=tuple(impression),
         limitations=tuple(
@@ -99,6 +94,29 @@ def build_report(
             "grade_d": sum(1 for f in findings if f.grade is EvidenceGrade.D),
             "narrative": int(bool(narrative and narrative.accepted)),
         },
+    )
+
+
+def _engine(narrative: NarrativeResult | None) -> ReportEngine:
+    """Say what produced the text, and whether evidence left the machine for it.
+
+    A narrative request sends the evidence to the provider whether or not the
+    answer is then accepted, so a remote attempt is a transmission even when
+    the text was rejected and the report reads as rules-only.
+    """
+    transmitted = bool(narrative and narrative.transmitted_offsite)
+    if narrative is not None and narrative.accepted:
+        return ReportEngine(
+            kind="rules+llm",
+            name=f"radion.rules+{narrative.provider}:{narrative.model}",
+            version=RULES_VERSION,
+            external_transmission=transmitted,
+        )
+    return ReportEngine(
+        kind="rules",
+        name="radion.rules",
+        version=RULES_VERSION,
+        external_transmission=transmitted,
     )
 
 
@@ -126,12 +144,20 @@ def _technique_section(bundle: EvidenceBundle) -> ReportSection:
     tools = sorted({run.tool_id for run in bundle.runs if run.status.value == "succeeded"})
     if tools:
         items.append(ReportItem(text="Tools executed: " + ", ".join(tools)))
-    skipped = [run for run in bundle.runs if run.status.value in ("skipped", "failed")]
+    skipped = [run for run in bundle.runs if run.status.value in ("skipped", "failed", "timeout")]
     if skipped:
         items.append(
             ReportItem(
                 text="Not executed: "
                 + "; ".join(f"{r.tool_id} ({r.skipped_reason or r.error or r.status.value})" for r in skipped)
+            )
+        )
+    abstained = [run for run in bundle.runs if run.status.value == "abstained"]
+    if abstained:
+        items.append(
+            ReportItem(
+                text="Ran but declined to assert: "
+                + "; ".join(f"{r.tool_id} ({r.skipped_reason or 'abstained'})" for r in abstained)
             )
         )
     return ReportSection(title="Technique", items=tuple(items))
@@ -208,6 +234,17 @@ def _limitations_section(
     ]
     for obs in quality:
         items.append(ReportItem(text=obs.text or "Technical limitation recorded", finding_ids=()))
+
+    if not any(run.status.value == "succeeded" for run in bundle.runs):
+        items.append(
+            ReportItem(
+                text=(
+                    "No analysis tool produced a result for this study, so the absence of "
+                    "findings here says nothing about the images."
+                ),
+                finding_ids=(),
+            )
+        )
 
     for tool_id, warnings in sorted(tool_warnings.items()):
         for warning in warnings:

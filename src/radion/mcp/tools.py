@@ -848,6 +848,7 @@ class HarnessTools:
         return self._store_mask(study_uid, result.model_copy(update={"measurement": phased}), label=label)
 
     def _store_mask(self, study_uid: str, result: SegmentationResult, *, label: str) -> StoredMask:
+        self.session.own_mask(study_uid, result.artifact_id)
         measured = self._remember(study_uid, result.measurement)
         return StoredMask(
             mask_id=result.artifact_id,
@@ -927,6 +928,7 @@ class HarnessTools:
         return self._mask_result(study_uid, result)
 
     def _mask_result(self, study_uid: str, result: segment_tools.MaskResult) -> StoredMask:
+        self.session.own_mask(study_uid, result.artifact_id)
         measured = self._remember(study_uid, result.measurement)
         return StoredMask(
             mask_id=result.artifact_id,

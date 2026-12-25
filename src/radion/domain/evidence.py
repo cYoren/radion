@@ -504,6 +504,28 @@ class EvidenceBundle(BaseModel):
             del data["triage"]
         return data
 
+    @property
+    def evidence_digest(self) -> str:
+        """The version of this result: what was observed, concluded and run.
+
+        Timestamps, timings and the report text are left out, so re-running an
+        unchanged computation gives the same digest; a changed finding,
+        observation, conflict or tool outcome gives a new one. A sign-off binds
+        to this digest, so a replaced result is never released under a review
+        of the old one.
+        """
+        payload = {
+            "bundle_id": self.bundle_id,
+            "observations": [o.model_dump(mode="json") for o in self.observations],
+            "findings": [f.model_dump(mode="json") for f in self.findings],
+            "conflicts": [c.model_dump(mode="json") for c in self.conflicts],
+            "runs": [
+                {"id": r.id, "tool": r.tool_id, "version": r.tool_version, "status": r.status.value}
+                for r in self.runs
+            ],
+        }
+        return "sha256:" + hashlib.sha256(canonical_json(payload).encode()).hexdigest()
+
     def observation(self, obs_id: str) -> Observation:
         for o in self.observations:
             if o.id == obs_id:

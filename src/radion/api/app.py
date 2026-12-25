@@ -194,15 +194,26 @@ def create_app() -> FastAPI:
     # -- health -----------------------------------------------------------
     @app.get("/healthz")
     def healthz() -> JSONResponse:
-        """Liveness only: no paths, no upstream endpoints, no workload counters."""
+        """Liveness only: no paths, no upstream endpoints, no workload counters.
+
+        A process that started an in-process worker is not live when that
+        worker has died or stopped coming round its loop: the console would
+        keep accepting studies that nothing will ever analyse.
+        """
+        from radion.worker import in_process_worker_state
+
         database_ok = state["store"].healthy()
-        return JSONResponse(
-            {"status": "ok" if database_ok else "degraded"},
-            status_code=200 if database_ok else 503,
-        )
+        worker = in_process_worker_state()
+        ok = database_ok and worker in (None, "alive")
+        body = {"status": "ok" if ok else "degraded"}
+        if worker not in (None, "alive"):
+            body["worker"] = worker
+        return JSONResponse(body, status_code=200 if ok else 503)
 
     @app.get("/healthz/detail", dependencies=[Depends(require_key)])
     def healthz_detail() -> JSONResponse:
+        from radion.worker import in_process_worker_state
+
         current = settings()
         database_ok = state["store"].healthy()
         dicomweb_ok = None
@@ -231,8 +242,12 @@ def create_app() -> FastAPI:
             "tools": [{"tool": r.tool_id, "status": r.status.value} for r in tools],
             "tool_problems": degraded,
             "queue": JobQueue(state["store"]).stats(),
+            "worker": in_process_worker_state(),
         }
-        return JSONResponse(payload, status_code=200 if database_ok else 503)
+        ok = database_ok and payload["worker"] in (None, "alive")
+        if not ok:
+            payload["status"] = "degraded"
+        return JSONResponse(payload, status_code=200 if ok else 503)
 
     @app.get("/metrics", dependencies=[Depends(require_key)])
     def metrics() -> Response:
@@ -348,6 +363,11 @@ def create_app() -> FastAPI:
 
         try:
             source = open_source(kind, value, settings())
+            if source.study_uid != study_uid:
+                raise ServiceError(
+                    f"the source holds study {source.study_uid}, not {study_uid}; "
+                    "refusing to store its analysis under the wrong identity"
+                )
             persisted = analyse_and_persist(
                 source,
                 settings=settings(),
@@ -368,7 +388,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         ANALYSIS_LATENCY.observe(persisted.result.bundle.metrics.total_wall_time_s)
-        ANALYSES.labels(status="ok").inc()
+        ANALYSES.labels(status="ok" if persisted.outcome == "done" else persisted.outcome).inc()
         for finding in persisted.result.bundle.findings:
             FINDINGS.labels(grade=finding.grade.value).inc()
         return {
@@ -376,6 +396,9 @@ def create_app() -> FastAPI:
             "report_url": f"/runs/{persisted.result.bundle.bundle_id}",
             "metrics": persisted.result.bundle.metrics.model_dump(mode="json"),
             "exported_series": persisted.exported_series,
+            "outcome": persisted.outcome,
+            "problems": persisted.problems,
+            "notes": persisted.notes,
         }
 
     # -- runs -------------------------------------------------------------
@@ -697,17 +720,40 @@ def create_app() -> FastAPI:
         concept = payload.get("concept")
         point_mm = payload.get("point_mm")
 
+        # A review binds to one finding of one run of one study (issue #15): a
+        # review naming a run of another study, or a finding the run never
+        # made, would let a sign-off count findings that are not in the report.
         matched_finding: dict | None = None
         if run_id != "compiler":
             bench_run = state["ledger"].get_run(run_id)
-            if bench_run is not None:
-                matched_finding = next(
-                    (
-                        f
-                        for f in bench_run.findings
-                        if (f.get("finding_id") or f.get("id")) == finding_id
-                    ),
-                    None,
+            if bench_run is None:
+                raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}")
+            if bench_run.study_uid != study_uid:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"run {run_id!r} belongs to another study; review it there",
+                )
+            matched_finding = next(
+                (
+                    f
+                    for f in bench_run.findings
+                    if (f.get("finding_id") or f.get("id")) == finding_id
+                ),
+                None,
+            )
+            if matched_finding is None:
+                raise HTTPException(
+                    status_code=404, detail=f"run {run_id!r} has no finding {finding_id!r}"
+                )
+        else:
+            compiled = (state["store"].latest_run(study_uid) or {}).get("evidence") or {}
+            compiled_ids = {
+                f.get("id") for f in (compiled.get("findings") or ()) if isinstance(f, dict)
+            }
+            if finding_id not in compiled_ids:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"the study's latest analysis has no finding {finding_id!r}",
                 )
 
         if action == "accept" and matched_finding is not None:
@@ -827,45 +873,158 @@ def create_app() -> FastAPI:
         return {"review": _jsonable(saved), "site_pack": site_pack}
 
     def _do_save_study_report(study_uid: str, payload: dict, reviewer_header: str | None) -> dict:
+        """Save a draft, or sign the report against one exact analysis result.
+
+        Signing is the review gate: it needs a named reviewer, no finding still
+        pending review, and the result version (bundle id and evidence digest)
+        the reviewer read. Only a signed report lets an SR leave as FINAL, and
+        only signing pushes it to the archive; a draft save never STOWs.
+        """
         from radion.api.reading_room import build_study_report_draft
+        from radion.domain.evidence import EvidenceBundle
+        from radion.storage.db import ReportConflict
 
         exam_type = str(payload.get("exam_type") or "").strip() or None
         language = str(payload.get("language") or "en").strip()
         run_id = str(payload.get("run_id") or "").strip() or None
-        draft = build_study_report_draft(
-            store=state["store"],
-            ledger=state["ledger"],
-            study_uid=study_uid,
-            exam_type=exam_type,
-            language=language,
-            run_id=run_id,
-        )
+        try:
+            draft = build_study_report_draft(
+                store=state["store"],
+                ledger=state["ledger"],
+                study_uid=study_uid,
+                exam_type=exam_type,
+                language=language,
+                run_id=run_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         sections = payload.get("sections") or draft["sections"]
         impression = payload.get("impression") or [i["text"] for i in draft["impression"]]
-        reviewer = str(payload.get("reviewer") or reviewer_header or "local-reviewer").strip()
-        saved = state["store"].save_study_report(
-            study_uid=study_uid,
-            run_id=draft["run_id"],
-            exam_type=draft["exam_type"],
-            language=draft["language"],
-            sections=sections,
-            impression=impression,
-            links={"counts": draft["counts"]},
-            reviewer=reviewer,
-        )
+        reviewer = str(payload.get("reviewer") or reviewer_header or "").strip()
+        # Only a JSON true signs: a string such as "false" must not.
+        sign = payload.get("sign") is True
+        expected_version = payload.get("version")
+        if expected_version is not None:
+            try:
+                expected_version = int(expected_version)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="version must be a number") from exc
+
+        signed_bundle_id = signed_digest = None
+        if sign:
+            from radion.storage.db import signing_name_problem
+
+            problem = signing_name_problem(reviewer)
+            if problem:
+                raise HTTPException(status_code=422, detail=problem)
+            read_bundle = str(payload.get("bundle_id") or "").strip()
+            read_digest = str(payload.get("evidence_digest") or "").strip()
+            if not read_bundle or not read_digest:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "signing needs the analysis result you read (bundle_id and "
+                        "evidence_digest, as the report draft gives them under 'result')"
+                    ),
+                )
+            pending = int((draft.get("counts") or {}).get("pending") or 0)
+            if pending:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{pending} finding(s) are still pending review; accept, correct or "
+                        "reject each one before signing. The report can be saved as a draft."
+                    ),
+                )
+            latest = state["store"].latest_run(study_uid)
+            if not latest or not latest.get("evidence"):
+                raise HTTPException(
+                    status_code=409, detail="the study has no analysis result to sign"
+                )
+            bundle = EvidenceBundle.model_validate(latest["evidence"])
+            from radion.service import compiled_review_state
+
+            unreviewed, _withheld = compiled_review_state(state["store"], bundle)
+            if unreviewed:
+                # The released SR carries the analysis's own findings, whichever
+                # run the report text was drafted from.
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{len(unreviewed)} finding(s) of the analysis are still pending "
+                        "review; accept, correct or reject each one before signing."
+                    ),
+                )
+            signed_bundle_id = bundle.bundle_id
+            signed_digest = bundle.evidence_digest
+            if latest.get("evidence_digest") and latest["evidence_digest"] != signed_digest:
+                raise HTTPException(
+                    status_code=409,
+                    detail="the stored analysis does not match its recorded digest; re-run it first",
+                )
+            if (read_bundle, read_digest) != (signed_bundle_id, signed_digest):
+                # A re-analysis landed after the reviewer loaded the report: the
+                # signature would vouch for a result they never read.
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "result_changed",
+                        "message": (
+                            "the analysis changed since you read it; reload the report, "
+                            "check the new result and sign again"
+                        ),
+                        "result": {"bundle_id": signed_bundle_id, "evidence_digest": signed_digest},
+                    },
+                )
+        try:
+            saved = state["store"].save_study_report(
+                study_uid=study_uid,
+                run_id=draft["run_id"],
+                exam_type=draft["exam_type"],
+                language=draft["language"],
+                sections=sections,
+                impression=impression,
+                links={"counts": draft["counts"]},
+                reviewer=reviewer or None,
+                expected_version=expected_version,
+                sign=sign,
+                signed_bundle_id=signed_bundle_id,
+                signed_digest=signed_digest,
+            )
+        except ReportConflict as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "conflict", "message": str(exc), "version": exc.current_version},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         exported = None
         if payload.get("export_dicom"):
-            from radion.service import annotations_for
+            if not sign:
+                exported = {
+                    "stored": False,
+                    "held": "the report is a draft; it is sent to the archive when it is signed",
+                }
+            else:
+                from radion.service import annotations_for
 
-            try:
-                exported = annotations_for(study_uid, settings(), stow=True)
-            except ServiceError as exc:
-                exported = {"stored": False, "error": str(exc)}
+                try:
+                    exported = annotations_for(study_uid, settings(), stow=True)
+                except ServiceError as exc:
+                    exported = {"stored": False, "error": str(exc)}
         state["store"].audit(
-            action="report.save",
-            actor=reviewer,
+            action="report.sign" if sign else "report.save",
+            actor=reviewer or None,
             study_uid=study_uid,
-            detail={"language": draft["language"], "exam_type": draft["exam_type"]},
+            detail={
+                "language": draft["language"],
+                "exam_type": draft["exam_type"],
+                "version": saved.get("version"),
+                "status": saved.get("status"),
+                "bundle_id": signed_bundle_id,
+                "evidence_digest": signed_digest,
+                "pending": (draft.get("counts") or {}).get("pending"),
+            },
         )
         return {"report": _jsonable(saved), "draft": draft, "export": exported}
 
@@ -1064,14 +1223,17 @@ def create_app() -> FastAPI:
 
         if state["store"].get_study(study_uid) is None:
             raise HTTPException(status_code=404, detail="unknown study")
-        return build_study_report_draft(
-            store=state["store"],
-            ledger=state["ledger"],
-            study_uid=study_uid,
-            exam_type=exam_type,
-            language=language,
-            run_id=run_id,
-        )
+        try:
+            return build_study_report_draft(
+                store=state["store"],
+                ledger=state["ledger"],
+                study_uid=study_uid,
+                exam_type=exam_type,
+                language=language,
+                run_id=run_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/v1/studies/{study_uid}/report", dependencies=[Depends(require_key)])
     def api_save_study_report(
@@ -1359,11 +1521,18 @@ def create_app() -> FastAPI:
         """
         if state["store"].get_study(study_uid) is None:
             raise HTTPException(status_code=404, detail="unknown study")
+        from radion.api.reading_room import analysis_result_version
+
         latest = state["store"].latest_run(study_uid)
         runs = state["store"].list_runs(study_uid, limit=50)
+        result = analysis_result_version(state["store"], study_uid) or {}
         return {
             "study_uid": study_uid,
             "bundle_id": (latest or {}).get("bundle_id"),
+            # A re-analysis can replace the result under the same bundle id; the
+            # page reloads on either change, so a reviewer always reads (and
+            # signs) the result that is stored.
+            "evidence_digest": result.get("evidence_digest"),
             "analyses": len(runs),
         }
 
@@ -1453,7 +1622,10 @@ def create_app() -> FastAPI:
             if not run.study_uid or run.pack_id:
                 continue
             needs_approval = False
-            if run.status == "open":
+            # An approval can be held by a live run (the broker) or by a run
+            # that stopped at its checkpoint (interrupted): both wait on a person,
+            # and neither may read as plain "Running" or "Interrupted".
+            if run.status in ("open", "interrupted"):
                 try:
                     needs_approval = bool(
                         BROKER.pending(run.run_id) or pending_checkpoint(ledger, run)
@@ -1482,14 +1654,24 @@ def create_app() -> FastAPI:
 
         # This page is the app's start screen, so a broken providers, protocols
         # or permissions file must degrade to an empty section, never a 500.
+        # It must also say that it is broken: an empty list reads as "nothing
+        # configured", which sends the reader to the wrong fix.
         try:
             providers = _do_providers()
-        except Exception:  # pragma: no cover - defensive for a first launch
-            providers = {"providers": [], "external_transmission": False}
+        except Exception as exc:  # noqa: BLE001 - the start page must still render
+            logger.warning("providers could not be read: %s", exc)
+            providers = {
+                "providers": [],
+                "external_transmission": False,
+                "error": f"The providers file could not be read ({type(exc).__name__}).",
+            }
+        protocols_error = ""
         try:
             protocols = _do_list_protocols()["protocols"]
-        except Exception:  # pragma: no cover - defensive for a first launch
+        except Exception as exc:  # noqa: BLE001 - the start page must still render
+            logger.warning("read protocols could not be listed: %s", exc)
             protocols = []
+            protocols_error = f"The read protocols could not be listed ({type(exc).__name__})."
         try:
             permissions = _do_permission_map()
         except Exception:  # pragma: no cover - defensive for a first launch
@@ -1547,6 +1729,7 @@ def create_app() -> FastAPI:
             "runs": runs,
             "providers": providers,
             "protocols": protocols,
+            "protocolsError": protocols_error,
             "permissions": {
                 "rows": perm_rows,
                 "errors": perm_errors,

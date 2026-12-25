@@ -110,6 +110,14 @@ class StudyBundle:
     series: tuple[SeriesMeta, ...]
     volumes: dict[str, Volume]
     warnings: list[str] = field(default_factory=list)
+    #: Data that belongs to the study but was not read: unreadable or
+    #: conflicting files, series past the per-study cap. Non-empty means the
+    #: analysis would see less than the archive holds.
+    dropped: list[str] = field(default_factory=list)
+
+    @property
+    def is_partial(self) -> bool:
+        return bool(self.dropped)
 
 
 class StudySource(Protocol):
@@ -133,24 +141,57 @@ class DirectorySource:
         self.study_uid = ""
         self._index: dict[str, dict[str, Path]] = defaultdict(dict)
         self._headers: dict[str, Dataset] = {}
+        #: Files that look like DICOM but could not be used (see StudyBundle.dropped).
+        self.problems: list[str] = []
         self._scan()
 
     def _scan(self) -> None:
         files = sorted(p for p in self.root.rglob("*") if p.is_file())
         studies: set[str] = set()
+        conflicted: set[tuple[str, str]] = set()
         for path in files:
             try:
                 ds = dcmread(path, stop_before_pixels=True, force=True)
-            except Exception:  # noqa: BLE001 - skip non-DICOM files silently
+            except Exception as exc:  # noqa: BLE001
+                # A README or a thumbnail is not DICOM and is skipped quietly;
+                # a file that *claims* to be DICOM and does not parse is part
+                # of the study that we failed to read, and must be reported.
+                if _looks_like_dicom(path):
+                    self.problems.append(
+                        f"unreadable DICOM file {path.name}: {type(exc).__name__}"
+                    )
                 continue
             study_uid = getattr(ds, "StudyInstanceUID", None)
             series_uid = getattr(ds, "SeriesInstanceUID", None)
             sop_uid = getattr(ds, "SOPInstanceUID", None)
             if not (study_uid and series_uid and sop_uid):
+                # A DICOMDIR index legitimately has none; anything else named or
+                # marked as DICOM without them is a file of the study we lost.
+                if _looks_like_dicom(path) and not _is_dicomdir(path, ds):
+                    self.problems.append(
+                        f"DICOM file {path.name} is unreadable or has no study/series/instance UID"
+                    )
+                continue
+            previous = self._index[str(series_uid)].get(str(sop_uid))
+            if previous is not None:
+                if _file_digest(previous) != _file_digest(path):
+                    self.problems.append(
+                        f"instance {sop_uid} appears twice with different content "
+                        f"({previous.name}, {path.name}); neither copy can be trusted"
+                    )
+                    conflicted.add((str(series_uid), str(sop_uid)))
+                # An identical copy is harmless: keep the first.
                 continue
             studies.add(str(study_uid))
             self._index[str(series_uid)][str(sop_uid)] = path
             self._headers[str(sop_uid)] = ds
+        # "Neither copy can be trusted" holds even when partial ingest is
+        # allowed: the instance is left out, not read from whichever came first.
+        for series_uid, sop_uid in conflicted:
+            self._index[series_uid].pop(sop_uid, None)
+            self._headers.pop(sop_uid, None)
+            if not self._index[series_uid]:
+                del self._index[series_uid]
         if not studies:
             raise IngestError(f"no DICOM instances found under {self.root}")
         if len(studies) > 1:
@@ -175,6 +216,45 @@ class DirectorySource:
         return next(iter(self._headers.values()))
 
 
+def _looks_like_dicom(path: Path) -> bool:
+    if path.suffix.lower() in (".dcm", ".dicom"):
+        return True
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(132)
+    except OSError:
+        return False
+    return len(head) == 132 and head[128:132] == b"DICM"
+
+
+def _is_dicomdir(path: Path, ds: Dataset) -> bool:
+    media = str(getattr(getattr(ds, "file_meta", None), "MediaStorageSOPClassUID", "") or "")
+    return path.name.upper() == "DICOMDIR" or media == "1.2.840.10008.1.3.10"
+
+
+def _file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check_instance_identity(ds: Dataset, study_uid: str, series_uid: str, sop_uid: str) -> None:
+    """Refuse an instance whose own UIDs are not the ones that were asked for.
+
+    An archive or a folder that answers a request with another study's object
+    would otherwise have that object analysed, exported and STOWed under this
+    study's identity.
+    """
+    got = (
+        str(getattr(ds, "StudyInstanceUID", "") or ""),
+        str(getattr(ds, "SeriesInstanceUID", "") or ""),
+        str(getattr(ds, "SOPInstanceUID", "") or ""),
+    )
+    want = (study_uid, series_uid, sop_uid)
+    if got != want:
+        names = ("study", "series", "instance")
+        diffs = [f"{n} {g or '(missing)'} != {w}" for n, g, w in zip(names, got, want, strict=True) if g != w]
+        raise IngestError("retrieved object does not match the request: " + "; ".join(diffs))
+
+
 class DicomwebSource:
     def __init__(self, client: DicomwebClient, study_uid: str) -> None:
         self.client = client
@@ -188,10 +268,10 @@ class DicomwebSource:
             instances = self._instances(qido.series_uid)
             if not instances:
                 continue
-            probe = self.client.retrieve_instance(self.study_uid, qido.series_uid, instances[0])
+            probe = self.read_instance(qido.series_uid, instances[0])
             sample = [probe]
             if len(instances) > 1:
-                sample.append(self.client.retrieve_instance(self.study_uid, qido.series_uid, instances[-1]))
+                sample.append(self.read_instance(qido.series_uid, instances[-1]))
             out.append(_series_meta_from_headers(qido.series_uid, sample, fallback_count=len(instances)))
         return out
 
@@ -207,7 +287,9 @@ class DicomwebSource:
         return self._instance_cache[series_uid]
 
     def read_instance(self, series_uid: str, sop_uid: str) -> Dataset:
-        return self.client.retrieve_instance(self.study_uid, series_uid, sop_uid)
+        ds = self.client.retrieve_instance(self.study_uid, series_uid, sop_uid)
+        check_instance_identity(ds, self.study_uid, series_uid, sop_uid)
+        return ds
 
 
 # ---------------------------------------------------------------------------
@@ -722,9 +804,16 @@ def _instance_uids(source: StudySource, series: SeriesMeta) -> list[str]:
 
 
 def load_study(source: StudySource, *, max_series: int = 40) -> StudyBundle:
-    metas = source.series_meta()[:max_series]
+    all_metas = source.series_meta()
+    metas = all_metas[:max_series]
     volumes: dict[str, Volume] = {}
     warnings: list[str] = []
+    dropped: list[str] = list(getattr(source, "problems", ()) or ())
+    for meta in all_metas[max_series:]:
+        dropped.append(
+            f"series {meta.series_uid} ({meta.description or meta.modality.value}) not read: "
+            f"past the {max_series}-series limit"
+        )
     for meta in metas:
         if meta.modality is Modality.SEG or meta.modality is Modality.SR:
             warnings.append(f"skipped non-source series {meta.series_uid} ({meta.modality.value})")
@@ -746,12 +835,25 @@ def load_study(source: StudySource, *, max_series: int = 40) -> StudyBundle:
         study_date = _parse_ds_date(getattr(head, "StudyDate", None))
         study_description = str(getattr(head, "StudyDescription", "") or "") or None
     elif isinstance(source, DicomwebSource):
-        studies = source.client.query_studies(limit=1)
-        if studies:
-            raw = dicom_json_value(studies[0], "00080020")  # StudyDate
+        # Ask for *this* study and check the answer is this study: an archive
+        # that ignores the filter must not lend another study's date and
+        # description to this one.
+        studies = source.client.query_studies(limit=1, study_uid=source.study_uid)
+        match = next(
+            (
+                item
+                for item in studies
+                if str(dicom_json_value(item, "0020000D") or "") == source.study_uid
+            ),
+            None,
+        )
+        if match is not None:
+            raw = dicom_json_value(match, "00080020")  # StudyDate
             study_date = _parse_ds_date(raw)
-            description = dicom_json_value(studies[0], "00081030")  # StudyDescription
+            description = dicom_json_value(match, "00081030")  # StudyDescription
             study_description = str(description) if description else None
+        else:
+            warnings.append("archive returned no study-level metadata for this study uid")
 
     return StudyBundle(
         study_uid=source.study_uid,
@@ -760,6 +862,7 @@ def load_study(source: StudySource, *, max_series: int = 40) -> StudyBundle:
         series=tuple(metas),
         volumes=volumes,
         warnings=warnings,
+        dropped=dropped,
     )
 
 

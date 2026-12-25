@@ -105,6 +105,9 @@ class HarnessSession:
         self._pack_resolver = pack_resolver
         self._on_call = on_call
         self._targets: OrderedDict[str, HarnessTarget] = OrderedDict()
+        # Fingerprint of the folder a cached target was read from: a study
+        # re-uploaded into the same folder must not be served from the cache.
+        self._target_stamps: dict[str, tuple] = {}
         self._evidence: dict[str, dict] = {}
         self._evidence_bundle: dict[str, str | None] = {}
         self._views: dict[tuple[str, str], ViewDescriptor] = {}
@@ -230,8 +233,13 @@ class HarnessSession:
     def target(self, study_uid: str, *, series_uid: str | None = None) -> HarnessTarget:
         cache_key = f"{study_uid}::{series_uid}" if series_uid else study_uid
         if cache_key in self._targets:
-            self._targets.move_to_end(cache_key)
-            return self._targets[cache_key]
+            stamp = self._target_stamps.get(cache_key)
+            if stamp is None or _folder_stamp(stamp[0]) == stamp:
+                self._targets.move_to_end(cache_key)
+                return self._targets[cache_key]
+            # The folder changed under the cache (a re-upload): read it again.
+            self._targets.pop(cache_key, None)
+            self._target_stamps.pop(cache_key, None)
         if self._target_loader is not None:
             loaded = self._target_loader(study_uid)
             if series_uid is None or loaded.series.series_uid == series_uid:
@@ -251,19 +259,35 @@ class HarnessSession:
             # benchmark's whole point is that it needs no infrastructure.
             target = pack_target
         else:
-            local_dir = self.settings.work_dir / "local_studies" / study_uid
-            if local_dir.is_dir():
-                from radion.dicom.ingest import DirectorySource
+            from radion.service import _contained_study_dir, _matching_directory
 
-                target = load_target(DirectorySource(local_dir), series_uid=series_uid)
+            # The uid comes from a tool call: it must not walk out of the
+            # studies folder, and the folder must hold the study it is named for.
+            local_dir = _contained_study_dir(self.settings.work_dir / "local_studies", study_uid)
+            if local_dir is not None:
+                try:
+                    source = _matching_directory(local_dir, study_uid)
+                except Exception as exc:  # noqa: BLE001 - ServiceError or an unreadable folder
+                    raise HarnessError(str(exc)) from exc
+                target = load_target(source, series_uid=series_uid)
+                self._target_stamps[cache_key] = _folder_stamp(local_dir)
             else:
                 target = load_target(
                     open_source("dicomweb", study_uid, self.settings), series_uid=series_uid
                 )
         self._targets[cache_key] = target
         while len(self._targets) > MAX_CACHED_STUDIES:
-            self._targets.popitem(last=False)
+            evicted, _ = self._targets.popitem(last=False)
+            self._target_stamps.pop(evicted, None)
         return target
+
+    def forget(self, study_uid: str) -> None:
+        """Drop the cached images and evidence for a study that changed."""
+        for key in [k for k in self._targets if k == study_uid or k.startswith(f"{study_uid}::")]:
+            self._targets.pop(key, None)
+            self._target_stamps.pop(key, None)
+        self._evidence.pop(study_uid, None)
+        self._evidence_bundle.pop(study_uid, None)
 
     def is_pack_study(self, study_uid: str) -> bool:
         if self._pack_resolver is None:
@@ -397,6 +421,11 @@ class HarnessSession:
         return self.remember_view(study_uid, view)
 
     # -- masks ------------------------------------------------------------
+    def own_mask(self, study_uid: str, artifact_id: str) -> None:
+        """Record that this session made ``artifact_id`` for ``study_uid``."""
+        if artifact_id:
+            self._masks[(study_uid, artifact_id.removeprefix("sha256:"))] = artifact_id
+
     def remember_mask(self, study_uid: str, mask_id: str, mask: Any) -> str:
         self._masks[(study_uid, mask_id)] = mask_id
         self._mask_arrays[(study_uid, mask_id)] = mask
@@ -407,6 +436,11 @@ class HarnessSession:
         if key in self._mask_arrays:
             return self._mask_arrays[key], mask_id
         artifact_id = mask_id if mask_id.startswith("sha256:") else f"sha256:{mask_id}"
+        if not self._mask_belongs_to(study_uid, artifact_id):
+            raise HarnessError(
+                f"unknown mask {mask_id!r} for this study; segment it first in this session "
+                "(a mask made for another study cannot be measured here)"
+            )
         try:
             array = self.artifacts.load_array(artifact_id)
         except Exception as exc:  # noqa: BLE001
@@ -417,6 +451,22 @@ class HarnessSession:
         self._mask_arrays[key] = array
         self._masks[key] = artifact_id
         return array, artifact_id
+
+    def _mask_belongs_to(self, study_uid: str, artifact_id: str) -> bool:
+        """Was this mask made in this session for this study, or by its analysis?"""
+        bare = artifact_id.removeprefix("sha256:")
+        for (owner, known), value in self._masks.items():
+            if owner == study_uid and bare in (known.removeprefix("sha256:"), str(value).removeprefix("sha256:")):
+                return True
+        try:
+            bundle = self.evidence(study_uid)
+        except Exception:  # noqa: BLE001 - no analysis means no analysis masks
+            return False
+        for observation in (bundle or {}).get("observations") or ():
+            mask = ((observation or {}).get("geometry") or {}).get("mask") or {}
+            if str(mask.get("artifact_id") or "").removeprefix("sha256:") == bare:
+                return True
+        return False
 
     def any_mask(
         self, study_uid: str, mask_id: str | None, observation_id: str | None
@@ -448,6 +498,15 @@ class HarnessSession:
         )
         digest = hashlib.sha256(payload.encode()).hexdigest()[:16]
         measurement_id = f"meas_{digest}"
+        # A measurement made on a mask carries the mask's artifact id; restoring
+        # the measurement (a resumed run) restores that ownership too.
+        artifact_id = (
+            measurement.get("artifact_id")
+            if isinstance(measurement, dict)
+            else getattr(measurement, "artifact_id", None)
+        )
+        if isinstance(artifact_id, str) and artifact_id:
+            self.own_mask(study_uid, artifact_id)
         self._measurements[measurement_id] = measurement
         self._measurement_study[measurement_id] = study_uid
         self._measurement_sources[measurement_id] = sources or frozenset({study_uid})
@@ -670,3 +729,16 @@ def _table_unit(payload: dict) -> str:
         "change": str(payload.get("unit") or ""),
         "calculation": str(payload.get("unit") or ""),
     }.get(str(kind), "")
+
+
+def _folder_stamp(folder: Path) -> tuple:
+    """What a study folder holds, cheaply: each file's name, size and mtime."""
+    entries: list[tuple[str, int, int]] = []
+    try:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                info = path.stat()
+                entries.append((str(path.relative_to(folder)), info.st_size, info.st_mtime_ns))
+    except OSError:
+        entries.append(("<unreadable>", 0, 0))
+    return (folder, tuple(entries))

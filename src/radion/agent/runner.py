@@ -1269,12 +1269,23 @@ def execute_study_run(
         final_status = "error"
         note = f"{type(exc).__name__}: {exc}"
 
+    report = recorder.report
+    if fallback_reason:
+        # The model never took a turn; the scripted policy wrote this answer.
+        # Say so on the report and the run, so it is not read as the model's.
+        if report is not None:
+            report = {**report, "answered_by": "scripted_policy", "fallback_reason": fallback_reason}
+        if final_status == "answered" and not note:
+            note = (
+                "Answered by the scripted policy, not the model: the model failed before "
+                f"its first turn ({fallback_reason})."
+            )
     finished = recorder.run.model_copy(
         update={
             "status": final_status,
             "closed_at": utcnow(),
             "findings": tuple(recorder.findings),
-            "report": recorder.report,
+            "report": report,
             "fallback": fallback_reason,
             "cost": recorder.cost(),
             "note": note,

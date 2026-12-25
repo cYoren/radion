@@ -491,6 +491,9 @@ def build_server(
         instructions=INSTRUCTIONS,
     )
     registered: list[str] = []
+    # Tools whose toolset is off at start: kept ready, so enabling the toolset
+    # really adds them instead of only flipping a flag.
+    deferred: dict[str, Any] = {}
 
     def tool(name: str, description: str, **kwargs: Any):
         """Register a tool: enforce the toolset filter and record the refusals.
@@ -500,8 +503,7 @@ def build_server(
         the *signature* has to be rewritten, which ``__wrapped__`` plus
         ``inspect.signature`` does for anything that asks correctly.
         """
-        if not state.has(name):
-            return lambda fn: fn
+        visible_now = state.has(name)
 
         benchmark_passthrough = {
             "start_task",
@@ -537,6 +539,18 @@ def build_server(
                     # format, so the body is JSON after it and a client parses
                     # the JSON, not the prefix.
                     raise ToolError(failure.as_json()) from exc
+                except ToolError:
+                    raise
+                except Exception as exc:
+                    # An unexpected crash is still a step of the run: record it,
+                    # so the trace does not skip a call that happened and failed.
+                    if binder.recording:
+                        failure = ToolFailure.from_exception(exc)
+                        try:
+                            binder.after(name, payload_args, failure.payload, started)
+                        except Exception:  # noqa: BLE001 - never mask the original error
+                            logger.debug("could not record failed %s call", name, exc_info=True)
+                    raise
                 images = 1 if name == "render_view" else 0
                 if binder.recording:
                     binder.after(name, payload_args, result, started, images=images)
@@ -545,6 +559,9 @@ def build_server(
             wrapper.__name__ = fn.__name__
             wrapper.__doc__ = fn.__doc__
             wrapper.__signature__ = signature  # type: ignore[attr-defined]
+            if not visible_now:
+                deferred[name] = lambda: server.tool(description=description, **kwargs)(wrapper)
+                return fn
             registered.append(name)
             return server.tool(description=description, **kwargs)(wrapper)
 
@@ -1268,11 +1285,40 @@ def build_server(
         "core cannot be disabled.",
     )
     def enable_toolset(name: str) -> dict:
+        from radion.mcp.toolsets import TOOLSETS
+
         nonlocal state
+        if name not in TOOLSETS:
+            raise ToolError(f"unknown toolset {name!r}; known: {sorted(TOOLSETS)}")
+        servable = [m for m in TOOLSETS[name] if m in registered or m in deferred]
+        if not servable:
+            # Declared but not built in this server: saying "enabled" would
+            # promise tools that do not exist.
+            raise ToolError(
+                f"toolset {name!r} has no tools available on this server "
+                f"({', '.join(TOOLSETS[name])} are not implemented here); nothing was enabled"
+            )
         state = state.enable(name)
+        added: list[str] = []
+        for member in TOOLSETS[name]:
+            register = deferred.pop(member, None)
+            if register is None:
+                continue
+            register()
+            registered.append(member)
+            added.append(member)
+        # Re-adding a tool is what makes the server announce a changed tool list.
         server.remove_tool("enable_toolset")
         server.add_tool(enable_toolset)
-        return {"enabled": list(state.enabled), "toolset": name}
+        unavailable = [m for m in TOOLSETS[name] if m not in registered]
+        if unavailable:
+            return {
+                "enabled": list(state.enabled),
+                "toolset": name,
+                "added_tools": added,
+                "unavailable_tools": unavailable,
+            }
+        return {"enabled": list(state.enabled), "toolset": name, "added_tools": added}
 
     @tool(
         "get_job",

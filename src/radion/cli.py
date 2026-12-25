@@ -119,7 +119,18 @@ def cmd_analyse(args: argparse.Namespace) -> int:
     _print_analysis(persisted.result, settings.viewer_url, persisted.exported_series)
     if args.json:
         print(json.dumps(persisted.result.bundle.model_dump(mode="json"), indent=2, default=str))
-    return 0
+    return _print_outcome(persisted)
+
+
+def _print_outcome(persisted) -> int:
+    """Say how the analysis ended; exit non-zero when no tool produced a result."""
+    if persisted.outcome != "done":
+        print(f"outcome: {persisted.outcome}", file=sys.stderr)
+        for problem in persisted.problems:
+            print(f"  ! {problem}", file=sys.stderr)
+    for note in getattr(persisted, "notes", None) or ():
+        print(f"  note: {note}", file=sys.stderr)
+    return 1 if persisted.outcome == "failed" else 0
 
 
 def _print_analysis(result, viewer_url: str, exported: list[str]) -> None:

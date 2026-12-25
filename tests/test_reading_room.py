@@ -275,6 +275,10 @@ def test_reading_room_end_to_end_upload_run_sse_correct_and_report(rr_client, ph
     run_id = run_data["run_id"]
     assert run_data["status"] == "answered"
     assert run_data["fallback"]  # honestly records fallback when no LLM is configured
+    # Issue #18: the scripted answer is labelled as such, not as the model's.
+    assert "scripted policy" in (run_data["note"] or "")
+    if run_data.get("report"):
+        assert run_data["report"]["answered_by"] == "scripted_policy"
     assert len(run_data["findings"]) >= 1
 
     second_run = rr_client.post(
@@ -771,8 +775,10 @@ def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_
 
     empty = rr_client.get(f"/ui/studies/{study_uid}/state", headers=no_key)
     assert empty.status_code == 200
-    assert set(empty.json()) == {"study_uid", "bundle_id", "analyses"}
+    assert set(empty.json()) == {"study_uid", "bundle_id", "evidence_digest", "analyses"}
     assert empty.json()["study_uid"] == study_uid
+    # Another test may have analysed the shared phantom already: no bundle, no digest.
+    assert (empty.json()["evidence_digest"] is None) == (empty.json()["bundle_id"] is None)
 
     analysed = rr_client.post(
         f"/api/v1/studies/{study_uid}/analyse",
@@ -786,3 +792,177 @@ def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_
     assert after.status_code == 200
     assert after.json()["bundle_id"] == bundle_id
     assert after.json()["analyses"] >= 1
+    # The page reloads on a new digest too (a result replaced under one bundle
+    # id), and what it then signs is the result its draft rendered.
+    assert after.json()["evidence_digest"].startswith("sha256:")
+    draft = rr_client.get(f"/ui/studies/{study_uid}/report", headers=no_key).json()
+    assert draft["result"] == {"bundle_id": bundle_id, "evidence_digest": after.json()["evidence_digest"]}
+    page = rr_client.get(f"/studies/{study_uid}", headers=no_key)
+    assert page.status_code == 200
+    assert "bundle_id: READ_RESULT ? READ_RESULT.bundle_id" in page.text
+
+
+# ---------------------------------------------------------------------------
+# Review gate (issue #15)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
+    rr_client, phantom_dir, db_url
+):
+    from radion.config import get_settings
+    from radion.service import annotations_for
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        for dcm_path in sorted(phantom_dir.glob("*.dcm")):
+            zf.write(dcm_path, arcname=dcm_path.name)
+    uploaded = rr_client.post(
+        "/api/v1/studies/upload",
+        files=[("files", ("phantom.zip", zip_buf.getvalue(), "application/zip"))],
+        data={"analyse": "false"},
+    ).json()
+    study_uid = uploaded["study_uid"]
+    analysed = rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert analysed.status_code == 200, analysed.text
+    url = f"/api/v1/studies/{study_uid}/report"
+    # The phantom is shared by every test in this module: start from no report
+    # and no earlier reviews, so the version and pending counts are this test's.
+    from sqlalchemy import text
+
+    from radion.storage.db import Store as _Store
+
+    with _Store(db_url).conn() as connection:
+        connection.execute(text("DELETE FROM study_reports WHERE study_uid = :u"), {"u": study_uid})
+        connection.execute(text("DELETE FROM finding_reviews WHERE study_uid = :u"), {"u": study_uid})
+
+    # No named reviewer: no signature, and no silent "local-reviewer" default.
+    assert rr_client.post(url, json={"sign": True}).status_code == 422
+    draft = rr_client.post(url, json={"version": 0})
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["report"]["status"] == "draft"
+    assert draft.json()["report"]["reviewer"] is None
+    assert draft.json()["report"]["version"] == 1
+
+    # A second tab still holding version 0 must not overwrite version 1.
+    stale = rr_client.post(url, json={"version": 0, "reviewer": "dr.silva"})
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["version"] == 1
+
+    # Signing names the analysis result the reviewer read, as the draft gives it.
+    read = rr_client.get(url).json()["result"]
+    assert read["bundle_id"] and read["evidence_digest"].startswith("sha256:")
+    unbound = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})
+    assert unbound.status_code == 422 and "result you read" in unbound.text
+    # The console's fallback name is nobody's signature.
+    placeholder = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "dr.local", **read})
+    assert placeholder.status_code == 422 and "placeholder" in placeholder.text
+
+    # Findings still pending review: signing is refused, the draft is kept.
+    pending = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **read})
+    assert pending.status_code == 409
+    assert "pending review" in pending.text
+
+    # Unsigned: an SR written now is preliminary.
+    settings = get_settings()
+    assert annotations_for(study_uid, settings)["sr_state"] == "preliminary"
+
+    from radion.storage.db import Store
+
+    evidence = Store(db_url).latest_run(study_uid)["evidence"]
+    findings = [f["id"] for f in evidence["findings"] if f.get("presence") == "present"]
+
+    # A review must name a finding this study's analysis (or run) really made.
+    invented = rr_client.post(
+        "/api/v1/findings/no-such-finding/review",
+        json={"run_id": "compiler", "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+    )
+    assert invented.status_code == 404
+    unknown_run = rr_client.post(
+        f"/api/v1/findings/{findings[0]}/review",
+        json={"run_id": "no-such-run", "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+    )
+    assert unknown_run.status_code == 404
+    from radion.bench.ledger import PostgresLedger, new_run_id
+    from radion.bench.models import BenchRun
+
+    foreign = PostgresLedger(Store(db_url)).create_run(
+        BenchRun(
+            run_id=new_run_id(),
+            study_uid="1.2.826.0.1.3680043.10.3397.999",
+            agent_label="scripted",
+            findings=({"finding_id": findings[0]},),
+        )
+    )
+    cross = rr_client.post(
+        f"/api/v1/findings/{findings[0]}/review",
+        json={"run_id": foreign.run_id, "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+    )
+    assert cross.status_code == 422 and "another study" in cross.text
+    for finding_id in findings:
+        reviewed = rr_client.post(
+            f"/api/v1/findings/{finding_id}/review",
+            json={"run_id": "compiler", "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+        )
+        assert reviewed.status_code == 200, reviewed.text
+    # Earlier tests in this module may have left an agent run that the draft
+    # is written from: its findings need a review too.
+    draft_run = rr_client.get(url).json()["run_id"]
+    if draft_run:
+        for finding in PostgresLedger(Store(db_url)).get_run(draft_run).findings:
+            reviewed = rr_client.post(
+                f"/api/v1/findings/{finding.get('finding_id') or finding.get('id')}/review",
+                json={"run_id": draft_run, "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+            )
+            assert reviewed.status_code == 200, reviewed.text
+    assert rr_client.get(url).json()["counts"]["pending"] == 0
+
+    # A result other than the one the reviewer read (a re-analysis landed) is not signed.
+    stale_read = {**read, "evidence_digest": "sha256:an-older-result"}
+    moved = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **stale_read})
+    assert moved.status_code == 409
+    assert moved.json()["detail"]["code"] == "result_changed"
+
+    signed = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **read})
+    assert signed.status_code == 200, signed.text
+    body = signed.json()["report"]
+    assert body["status"] == "signed"
+    assert body["signed_by"] == "Ana Silva"
+    assert body["signed_bundle_id"] and body["signed_digest"].startswith("sha256:")
+    assert annotations_for(study_uid, settings)["sr_state"] == "final"
+
+    # Editing after signing drops the signature: the signed text is gone.
+    edited = rr_client.post(url, json={"version": 2, "reviewer": "Ana Silva", "impression": ["edited"]})
+    assert edited.json()["report"]["status"] == "draft"
+    assert annotations_for(study_uid, settings)["sr_state"] == "preliminary"
+
+
+def test_a_run_from_another_study_cannot_feed_this_report():
+    from types import SimpleNamespace
+
+    from radion.api.reading_room import build_study_report_draft
+
+    class Ledger:
+        def runs_for_study(self, study_uid, limit=10):
+            return []
+
+        def get_run(self, run_id):
+            return SimpleNamespace(run_id=run_id, study_uid="9.9.9.other", findings=())
+
+        def calls(self, run_id):
+            return []
+
+    class Store:
+        def get_study(self, uid):
+            return {"study_uid": uid, "modality": "CT", "body_region": "chest"}
+
+    with pytest.raises(ValueError, match="another study"):
+        build_study_report_draft(
+            store=Store(), ledger=Ledger(), study_uid="1.2.3", run_id="run-of-other-study"
+        )

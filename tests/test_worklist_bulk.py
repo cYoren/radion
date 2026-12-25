@@ -84,11 +84,28 @@ def _set_running(store: Store, job_id: str) -> None:
         )
 
 
+def _hold(store: Store, queue: JobQueue, job_id: str) -> None:
+    """Put a job in this worker's hands, as a claim would."""
+    with store.conn() as connection:
+        connection.execute(
+            text(
+                """UPDATE jobs SET status = 'running', locked_by = :worker, locked_at = now()
+                   WHERE id = :id"""
+            ),
+            {"id": job_id, "worker": queue.worker_id},
+        )
+
+
 def _fail(store: Store, queue: JobQueue, job_id: str, reason: str) -> None:
     """Exhaust the attempts, then fail: the honest way to reach a failed job."""
     with store.conn() as connection:
         connection.execute(
-            text("UPDATE jobs SET attempts = max_attempts WHERE id = :id"), {"id": job_id}
+            text(
+                """UPDATE jobs SET attempts = max_attempts, status = 'running',
+                                  locked_by = :worker, locked_at = now()
+                   WHERE id = :id"""
+            ),
+            {"id": job_id, "worker": queue.worker_id},
         )
     assert queue.fail(job_id, reason) == "failed"
 
@@ -125,7 +142,8 @@ def test_analyse_fifty_and_read_the_whole_batch_through_to_fifty_of_fifty(
 
     job_ids = [item["job_id"] for item in result["results"]]
     for job_id in job_ids[:45]:
-        queue.complete(job_id)
+        _hold(store, queue, job_id)
+        assert queue.complete(job_id)
     reason = "the source study is not reachable from this workstation"
     for job_id in job_ids[45:]:
         _fail(store, queue, job_id, reason)

@@ -310,6 +310,9 @@ try {
                   </button>
                   <div class="ui-as-menu" id="as-apps-menu" role="menu" aria-labelledby="as-apps-btn" hidden>
                     <span class="ui-as-menu__title">Model providers</span>
+                    {% if assistant.providers.error %}
+                    <div class="as-menu-note as-perm-error" role="alert">{{ assistant.providers.error }}</div>
+                    {% endif %}
                     {% for provider in assistant.providers.providers %}
                     {% set usable = provider.local or (assistant.providers.external_transmission and provider.key_configured) %}
                     <a class="ui-as-menu__item" role="menuitem" href="/settings" data-rich="true">
@@ -586,6 +589,9 @@ try {
           <div id="as-study-facts"></div>
           <section class="ui-asw__section" aria-label="Read protocols">
             <h3 class="ui-asw__label">Read protocols</h3>
+            {% if assistant.protocolsError %}
+            <div class="as-menu-note as-perm-error" role="alert">{{ assistant.protocolsError }}</div>
+            {% endif %}
             <div class="ui-asw__list">
               {% for protocol in assistant.protocols %}
               <div class="ui-asw__row">

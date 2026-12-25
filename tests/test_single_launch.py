@@ -37,6 +37,9 @@ def worker_env(monkeypatch, settings: Settings) -> Settings:
     monkeypatch.setenv("RADION_ARTIFACTS_DIR", str(settings.artifacts_dir))
     monkeypatch.setenv("RADION_WORK_DIR", str(settings.work_dir))
     monkeypatch.setenv("RADION_INGEST_DIR", str(settings.ingest_dir))
+    # A workstation runs without an archive (the desktop launcher clears it), so
+    # nothing is STOWed; an unreachable archive would make the job "partial".
+    monkeypatch.setenv("RADION_DICOMWEB_URL", "")
     return settings
 
 

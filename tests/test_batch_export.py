@@ -178,6 +178,7 @@ def test_fifty_studies_give_one_csv_row_per_finding(tmp_path: Path):
         "studies": 50,
         "studies_without_analysis": 0,
         "findings": 100,
+        "rejected_excluded": 0,
     }
 
     with out.open(newline="", encoding="utf-8") as handle:
@@ -376,11 +377,19 @@ def test_json_counts_a_study_without_analysis(tmp_path: Path):
     assert summary["findings"] == 100
 
     payload = json.loads(out.read_text(encoding="utf-8"))
-    assert set(payload) == {"generated_at", "filters", "studies", "findings", "counts"}
+    assert set(payload) == {
+        "generated_at",
+        "disclaimer",
+        "filters",
+        "studies",
+        "findings",
+        "counts",
+    }
     assert payload["counts"] == {
         "studies": 51,
         "studies_without_analysis": 1,
         "findings": 100,
+        "rejected_excluded": 0,
     }
     assert payload["filters"] == {"study_uids": [], "limit": 100}
     assert len(payload["studies"]) == 51
@@ -532,3 +541,95 @@ def test_collect_studies_reads_a_real_worklist(store):
 
     from_worklist = {study.study_uid: study for study in collect_studies(store, limit=200)}
     assert from_worklist[study_uid].has_analysis
+
+
+# ---------------------------------------------------------------------------
+# Review gate (issue #15): review state travels with every row
+# ---------------------------------------------------------------------------
+
+
+class ReviewedStore(FakeStore):
+    """FakeStore plus finding reviews and a study report."""
+
+    def __init__(self, studies, runs, reviews, report=None) -> None:
+        super().__init__(studies, runs)
+        self.reviews = reviews
+        self.report = report
+
+    def list_reviews(self, *, study_uid=None, run_id=None, limit=200):
+        return [r for r in self.reviews if r["study_uid"] == study_uid][:limit]
+
+    def get_study_report(self, study_uid):
+        return self.report
+
+
+def _one_study_two_findings():
+    study_uid = "1.2.840.99999.7777"
+    a, oa = _finding(study_uid, code="111", display="Nodule", text="nodule", value=6.0, unit="mm")
+    b, ob = _finding(study_uid, code="222", display="Mass", text="mass", value=30.0, unit="mm")
+    studies = [{"study_uid": study_uid, "description": "chest", "modality": "CT", "body_region": "chest"}]
+    runs = {study_uid: {"bundle_id": f"bnd-{study_uid}", "evidence": _evidence(study_uid, findings=[a, b], observations=[oa, ob])}}
+    return study_uid, a, b, studies, runs
+
+
+def test_rejected_finding_is_left_out_and_unreviewed_is_marked(tmp_path: Path):
+    study_uid, accepted, rejected, studies, runs = _one_study_two_findings()
+    reviews = [
+        {"study_uid": study_uid, "finding_id": rejected["id"], "action": "reject", "reviewer": "Ana Lima"},
+        {"study_uid": study_uid, "finding_id": accepted["id"], "action": "accept", "reviewer": "Ana Lima"},
+    ]
+    store = ReviewedStore(studies, runs, reviews)
+    records = finding_records(collect_studies(store, uids=[study_uid]))
+    assert [r["finding_id"] for r in records] == [accepted["id"]]
+    assert records[0]["review_status"] == "accepted"
+    assert records[0]["reviewer"] == "Ana Lima"
+    assert records[0]["report_status"] == "unsigned"
+
+    summary = export_batch(tmp_path / "out.json", store=store, uids=[study_uid])
+    assert summary["findings"] == 1
+    assert summary["rejected_excluded"] == 1
+
+    # Nobody reviewed anything: every row says so.
+    plain = finding_records(collect_studies(ReviewedStore(studies, runs, []), uids=[study_uid]))
+    assert {r["review_status"] for r in plain} == {"unreviewed"}
+
+
+def test_report_status_is_signed_only_for_the_signed_bundle():
+    study_uid, _, _, studies, runs = _one_study_two_findings()
+    runs[study_uid]["evidence_digest"] = "sha256:read"
+    signed = {
+        "status": "signed",
+        "signed_by": "Ana Lima",
+        "signed_bundle_id": f"bnd-{study_uid}",
+        "signed_digest": "sha256:read",
+    }
+    stale = {**signed, "signed_bundle_id": "bnd-some-older-result"}
+    rows = finding_records(collect_studies(ReviewedStore(studies, runs, [], signed), uids=[study_uid]))
+    assert {r["report_status"] for r in rows} == {"signed"}
+    rows = finding_records(collect_studies(ReviewedStore(studies, runs, [], stale), uids=[study_uid]))
+    assert {r["report_status"] for r in rows} == {"unsigned"}
+    # Same bundle id, but the stored result was replaced after signing.
+    replaced = {**signed, "signed_digest": "sha256:what-was-read-before"}
+    rows = finding_records(collect_studies(ReviewedStore(studies, runs, [], replaced), uids=[study_uid]))
+    assert {r["report_status"] for r in rows} == {"unsigned"}
+    # A console placeholder signed it: nobody did.
+    nobody = {**signed, "signed_by": "dr.local"}
+    rows = finding_records(collect_studies(ReviewedStore(studies, runs, [], nobody), uids=[study_uid]))
+    assert {r["report_status"] for r in rows} == {"unsigned"}
+
+
+def test_csv_cells_cannot_become_formulas(tmp_path: Path):
+    study_uid = "1.2.840.99999.8888"
+    evil, obs = _finding(
+        study_uid, code="333", display="=HYPERLINK(\"http://x\")", text="+cmd|' /C calc'!A0",
+        value=-12.5, unit="mm",
+    )
+    studies = [{"study_uid": study_uid, "description": "@SUM(A1:A2)", "modality": "CT", "body_region": "chest"}]
+    runs = {study_uid: {"bundle_id": "b", "evidence": _evidence(study_uid, findings=[evil], observations=[obs])}}
+    out = write_csv(finding_records(collect_studies(FakeStore(studies, runs), uids=[study_uid])), tmp_path / "x.csv")
+    row = next(csv.DictReader(out.open(encoding="utf-8")))
+    assert row["concept_display"].startswith("'=")
+    assert row["finding_text"].startswith("'+")
+    assert row["study_description"].startswith("'@")
+    # A number stays a number: only text is neutralised.
+    assert row["value"] == "-12.5"

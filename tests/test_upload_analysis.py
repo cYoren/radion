@@ -104,8 +104,10 @@ def test_worker_analyses_an_uploaded_study_offline(
     uploaded: dict, settings: Settings, store
 ) -> None:
     job = _queued_job(store, uploaded["study_uid"])
-    bundle_id = process_job(job, settings=settings, store=store)
+    persisted = process_job(job, settings=settings, store=store)
+    bundle_id = persisted.bundle_id
     assert bundle_id.startswith("bnd_")
+    assert persisted.outcome in ("done", "partial", "failed")
     assert store.get_run(bundle_id) is not None
     assert store.get_study(uploaded["study_uid"]) is not None
 
