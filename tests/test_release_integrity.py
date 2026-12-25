@@ -792,7 +792,10 @@ def test_a_corrected_finding_does_not_leave_with_its_machine_measurement(
     assert trimmed.sr_instance_uid != everything.sr_instance_uid
 
 
-@pytest.mark.parametrize("name", ["", "   ", "dr.local", "Local-Reviewer", "DR. LOCAL", "123", "--"])
+@pytest.mark.parametrize(
+    "name",
+    ["", "   ", "dr.local", "Local-Reviewer", "DR. LOCAL", "123", "--", "Dra.", "Dr. Reviewer", "dr  unknown"],
+)
 def test_a_placeholder_name_cannot_sign_or_verify(name, analysis_run):
     """The consoles fill in "dr.local" when nobody typed a name; that is nobody."""
     from radion.service import release_for
@@ -807,8 +810,20 @@ def test_a_placeholder_name_cannot_sign_or_verify(name, analysis_run):
 def test_a_real_name_can_sign():
     from radion.storage.db import signing_name_problem
 
-    assert signing_name_problem("Ana Lima") is None
-    assert signing_name_problem("dr.silva") is None
+    for real in (
+        "Ana Lima",
+        "dr.silva",
+        "Ana",
+        "José da Conceição",
+        "Dra. Ana Souza",
+        "Dr. Müller-Lüdenscheidt",
+        "Anne-Marie O'Neil",
+        "Na",
+        "Na Yeon",
+        "Łukasz Żółć",
+        "李明",
+    ):
+        assert signing_name_problem(real) is None, real
 
 
 def test_seg_identity_does_not_depend_on_what_was_withheld(analysis_run, phantom_dir, tmp_path):
@@ -887,3 +902,34 @@ def test_background_workers_get_a_unique_lease_id(monkeypatch):
     assert len(seen) == 2 and seen[0] != seen[1]
     assert all(s.startswith("desktop-") for s in seen)
     monkeypatch.setattr(worker, "_STOP", False)
+
+
+def test_batch_export_signed_status_follows_the_exported_evidence(analysis_run):
+    """Batch "signed" means a named reviewer signed the digest of what is exported."""
+    from radion.export.batch import _report_status
+
+    bundle = analysis_run.bundle
+    evidence = bundle.model_dump(mode="json")
+    signed = {
+        "status": "signed",
+        "signed_by": "Dra. Ana Souza",
+        "signed_bundle_id": bundle.bundle_id,
+        "signed_digest": bundle.evidence_digest,
+        "version": 1,
+    }
+
+    class ReportStore:
+        def __init__(self, report):
+            self.report = report
+
+        def get_study_report(self, study_uid):
+            return self.report
+
+    uid = bundle.study.study_uid
+    assert _report_status(ReportStore(signed), uid, evidence, bundle.evidence_digest) == "signed"
+    assert _report_status(ReportStore(signed), uid, evidence, None) == "signed"
+    # The stored row was edited under its recorded digest: what would be exported
+    # is not what was signed, even though the stored digest still matches.
+    edited = {**evidence, "findings": evidence["findings"][1:]}
+    assert _report_status(ReportStore(signed), uid, edited, bundle.evidence_digest) == "unsigned"
+    assert _report_status(ReportStore({**signed, "signed_by": "dr.local"}), uid, evidence, None) == "unsigned"

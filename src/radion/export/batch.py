@@ -203,16 +203,25 @@ def _report_status(
     report = get_report(study_uid) or {}
     if report.get("status") != "signed" or report.get("signed_bundle_id") != evidence.get("bundle_id"):
         return "unsigned"
+    from radion.storage.db import signing_name_problem
+
+    if signing_name_problem(report.get("signed_by")):
+        # A placeholder such as "dr.local" signed before that was refused: the
+        # release gate does not count it (release_for), so neither does this.
+        return "unsigned"
     # Same bundle id is not enough: a re-analysis can replace the stored result
     # under that id, and the signature covers only the digest that was read.
-    digest = stored_digest
-    if not digest:
-        from radion.domain.evidence import EvidenceBundle
+    # The digest is the one of the evidence exported here; a stored digest that
+    # disagrees with it means the row was changed under its recorded digest.
+    from radion.domain.evidence import EvidenceBundle
 
-        try:
-            digest = EvidenceBundle.model_validate(evidence).evidence_digest
-        except Exception:  # noqa: BLE001 - an unreadable bundle cannot be shown as signed
-            return "unsigned"
+    try:
+        computed = EvidenceBundle.model_validate(evidence).evidence_digest
+    except Exception:  # noqa: BLE001 - fall back to the digest recorded with the run
+        computed = None
+    if computed and stored_digest and computed != stored_digest:
+        return "unsigned"
+    digest = computed or stored_digest
     return "signed" if digest and report.get("signed_digest") == digest else "unsigned"
 
 

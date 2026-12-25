@@ -775,8 +775,10 @@ def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_
 
     empty = rr_client.get(f"/ui/studies/{study_uid}/state", headers=no_key)
     assert empty.status_code == 200
-    assert set(empty.json()) == {"study_uid", "bundle_id", "analyses"}
+    assert set(empty.json()) == {"study_uid", "bundle_id", "evidence_digest", "analyses"}
     assert empty.json()["study_uid"] == study_uid
+    # Another test may have analysed the shared phantom already: no bundle, no digest.
+    assert (empty.json()["evidence_digest"] is None) == (empty.json()["bundle_id"] is None)
 
     analysed = rr_client.post(
         f"/api/v1/studies/{study_uid}/analyse",
@@ -790,6 +792,14 @@ def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_
     assert after.status_code == 200
     assert after.json()["bundle_id"] == bundle_id
     assert after.json()["analyses"] >= 1
+    # The page reloads on a new digest too (a result replaced under one bundle
+    # id), and what it then signs is the result its draft rendered.
+    assert after.json()["evidence_digest"].startswith("sha256:")
+    draft = rr_client.get(f"/ui/studies/{study_uid}/report", headers=no_key).json()
+    assert draft["result"] == {"bundle_id": bundle_id, "evidence_digest": after.json()["evidence_digest"]}
+    page = rr_client.get(f"/studies/{study_uid}", headers=no_key)
+    assert page.status_code == 200
+    assert "bundle_id: READ_RESULT ? READ_RESULT.bundle_id" in page.text
 
 
 # ---------------------------------------------------------------------------

@@ -39,7 +39,9 @@ description starting `PRELIMINARY`, unless a named reviewer signed the study
 report against this exact result (bundle id and evidence digest, see
 `release_for` in `src/radion/service.py`). Only then is it `FINAL` and
 `VERIFIED`, with the reviewer as `VerifyingObserverName`. A placeholder name
-("dr.local", "local-reviewer" and the like) cannot sign. A FINAL SR leaves out
+("dr.local", "local-reviewer" and the like, also behind a title such as
+"Dr.") or a bare title cannot sign; a signature binds to the result the study
+page rendered, and the page reloads when the stored result changes. A FINAL SR leaves out
 findings the reviewer rejected and findings the reviewer corrected (their
 machine measurement is what was corrected; the corrected value is in the
 signed report text); when a corrected finding is left out the SR is

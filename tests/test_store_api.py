@@ -786,3 +786,21 @@ def test_concurrent_migrations_do_not_collide(store):
     for thread in threads:
         thread.join(30)
     assert errors == []
+
+
+def test_migrate_gives_up_with_a_reason_when_a_peer_holds_the_lock(store):
+    """A peer stuck mid-migration must not hang start-up with no word."""
+    import time
+
+    from sqlalchemy import text
+
+    from radion.storage.db import MIGRATE_LOCK_KEY
+
+    with store.conn() as connection:
+        connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATE_LOCK_KEY})
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="waited more than"):
+            store.migrate(lock_wait_s=0.5)
+        assert time.monotonic() - started < 10
+    # Released with the peer's transaction: the next start migrates normally.
+    store.migrate(lock_wait_s=5)

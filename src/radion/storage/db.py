@@ -248,25 +248,42 @@ PLACEHOLDER_REVIEWERS = frozenset(
         "admin",
         "test",
         "n/a",
-        "na",
         "none",
         "null",
     }
 )
 
 
+#: Titles that may precede a name ("Dra. Ana Souza") but are not one alone.
+_SIGNER_TITLES = frozenset({"dr", "dra", "dr(a)", "doctor", "doutor", "doutora", "prof", "profa"})
+
+
 def signing_name_problem(name: str | None) -> str | None:
-    """Why ``name`` cannot sign a report, or ``None`` if it can."""
+    """Why ``name`` cannot sign a report, or ``None`` if it can.
+
+    Real names pass however they are written (accents, a single name, hyphens,
+    apostrophes, a title in front); empty strings, console placeholders such as
+    "dr.local" (also behind a title: "Dr. Reviewer"), a bare title and strings
+    with no letters do not.
+    """
     cleaned = " ".join(str(name or "").split())
     if not cleaned:
         return "signing a report needs a named reviewer"
+    placeholder = (
+        f"{cleaned!r} is a placeholder, not a reviewer's name; type your own name in the "
+        "reviewer box before signing"
+    )
     if cleaned.casefold() in PLACEHOLDER_REVIEWERS:
-        return (
-            f"{cleaned!r} is a placeholder, not a reviewer's name; type your own name in the "
-            "reviewer box before signing"
-        )
+        return placeholder
     if not any(ch.isalpha() for ch in cleaned):
         return f"{cleaned!r} is not a reviewer's name"
+    words = cleaned.split(" ")
+    while words and words[0].casefold().rstrip(".") in _SIGNER_TITLES:
+        words = words[1:]
+    if not words:
+        return f"{cleaned!r} is a title, not a reviewer's name"
+    if " ".join(words).casefold() in PLACEHOLDER_REVIEWERS:
+        return placeholder
     return None
 
 
@@ -286,14 +303,36 @@ class Store:
         self.engine: Engine = create_engine(database_url, pool_pre_ping=True, pool_size=5, max_overflow=5)
 
     # -- lifecycle --------------------------------------------------------
-    def migrate(self) -> None:
-        with self.conn() as connection:
-            # The app, the worker and the desktop shell all migrate at start and
-            # may start together: serialise them, so two CREATE ... IF NOT EXISTS
-            # on a fresh database cannot both pass the check and one fail.
-            connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATE_LOCK_KEY})
-            for statement in DDL:
-                connection.execute(text(statement))
+    def migrate(self, *, lock_wait_s: float = 300.0) -> None:
+        """Create or upgrade the schema.
+
+        Waits at most ``lock_wait_s`` for any one lock (the migration lock or a
+        table another session holds), then raises: a stuck peer must make start
+        fail with a reason, not hang the console with no word.
+        """
+        from sqlalchemy.exc import OperationalError
+
+        try:
+            with self.conn() as connection:
+                connection.execute(
+                    text("SELECT set_config('lock_timeout', :ms, true)"),
+                    {"ms": f"{max(1, int(lock_wait_s * 1000))}ms"},
+                )
+                # The app, the worker and the desktop shell all migrate at start and
+                # may start together: serialise them, so two CREATE ... IF NOT EXISTS
+                # on a fresh database cannot both pass the check and one fail. The
+                # lock is transaction-scoped: commit or rollback always releases it.
+                connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATE_LOCK_KEY})
+                for statement in DDL:
+                    connection.execute(text(statement))
+        except OperationalError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "55P03":  # lock_not_available
+                raise
+            raise RuntimeError(
+                f"database schema migration waited more than {lock_wait_s:.0f}s for a lock; "
+                "another Radion process may be stuck migrating, or a session is holding a table. "
+                "Stop the other process (or end that session) and start again."
+            ) from exc
 
     @contextmanager
     def conn(self) -> Iterator[Any]:

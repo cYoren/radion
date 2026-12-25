@@ -1521,11 +1521,18 @@ def create_app() -> FastAPI:
         """
         if state["store"].get_study(study_uid) is None:
             raise HTTPException(status_code=404, detail="unknown study")
+        from radion.api.reading_room import analysis_result_version
+
         latest = state["store"].latest_run(study_uid)
         runs = state["store"].list_runs(study_uid, limit=50)
+        result = analysis_result_version(state["store"], study_uid) or {}
         return {
             "study_uid": study_uid,
             "bundle_id": (latest or {}).get("bundle_id"),
+            # A re-analysis can replace the result under the same bundle id; the
+            # page reloads on either change, so a reviewer always reads (and
+            # signs) the result that is stored.
+            "evidence_digest": result.get("evidence_digest"),
             "analyses": len(runs),
         }
 
