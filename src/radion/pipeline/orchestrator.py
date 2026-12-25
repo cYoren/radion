@@ -25,6 +25,7 @@ from radion.domain.evidence import (
     PipelineMetrics,
     RunStatus,
     ToolRun,
+    canonical_json,
     content_id,
     utcnow,
 )
@@ -55,6 +56,9 @@ class AnalysisResult:
     study: StudyContext
     warnings: dict[str, list[str]] = field(default_factory=dict)
     reused: bool = False
+    #: Study data ingest could not read (only non-empty when partial ingest
+    #: was explicitly allowed).
+    dropped: list[str] = field(default_factory=list)
 
     @property
     def bundle_id(self) -> str:
@@ -72,11 +76,23 @@ def build_study_context(study: StudyBundle, clinical: ClinicalContext | None = N
     return StudyContext(meta=meta, classification=classification, clinical=clinical)
 
 
-def content_key(study: StudyContext, tool_versions: dict[str, str]) -> str:
-    """Identity of a computation: same study, same pipeline, same tool versions.
+def content_key(
+    study: StudyContext,
+    tool_versions: dict[str, str],
+    *,
+    pixel_digest: str | None = None,
+    clinical_task: str | None = None,
+    tool_inputs: dict[str, dict] | None = None,
+) -> str:
+    """Identity of a computation: same pixels, same request, same tools.
 
     Deliberately excludes wall-clock time so that re-running an unchanged study
-    reuses the previous result rather than burning GPU time again.
+    reuses the previous result rather than burning GPU time again. Everything
+    that can change the result is in it: the primary series' pixel digest (a
+    re-sent series with the same instance count and spacing is still new
+    data), the clinical task that shaped routing, and each tool's parameters
+    and weights digest. Leaving any of these out would let a new result be
+    stored and released under an old bundle id.
     """
     primary = study.primary_series()
     payload = {
@@ -84,10 +100,13 @@ def content_key(study: StudyContext, tool_versions: dict[str, str]) -> str:
         "series": primary.series_uid if primary else None,
         "instances": primary.num_instances if primary else 0,
         "spacing": (primary.effective_slice_spacing_mm if primary else None),
+        "pixels": pixel_digest,
+        "clinical_task": clinical_task,
         "pipeline": PIPELINE_VERSION,
         "tools": dict(sorted(tool_versions.items())),
+        "tool_inputs": {k: tool_inputs[k] for k in sorted(tool_inputs or {})},
     }
-    return hashlib.blake2b(repr(sorted(payload.items())).encode(), digest_size=12).hexdigest()
+    return hashlib.blake2b(canonical_json(payload).encode(), digest_size=12).hexdigest()
 
 
 def analyse(
@@ -109,6 +128,14 @@ def analyse(
 
     ingest_started = time.monotonic()
     study = load_study(source)
+    if study.is_partial and not settings.ingest_allow_partial:
+        raise PipelineError(
+            "incomplete study: not every file of this study could be read, so an analysis "
+            "would silently see less than the archive holds. Dropped: "
+            + "; ".join(study.dropped)
+            + ". Fix or re-send the study, or set RADION_INGEST_ALLOW_PARTIAL=true to "
+            "analyse what was read."
+        )
     if not study.volumes:
         modalities = sorted({s.modality.value for s in study.series}) or ["unknown"]
         planar = any(m in {"MG", "US", "XA"} for m in modalities)
@@ -134,14 +161,28 @@ def analyse(
     if not plan.selected:
         logger.warning("no tools selected for study %s", context.study_uid)
 
-    selected_versions = {decision.tool_id: decision.tool_version for decision in plan.selected}
-    key = content_key(context, selected_versions)
-    bundle_id = content_id("bnd", key)
-
     primary = context.primary_series()
     if primary is None or primary.series_uid not in study.volumes:
         raise PipelineError("no primary volumetric series available for inference")
     volume = study.volumes[primary.series_uid]
+    pixel_digest = volume.pixel_digest()
+
+    selected_versions = {decision.tool_id: decision.tool_version for decision in plan.selected}
+    tool_inputs = {}
+    for decision in plan.selected:
+        manifest = registry.get(decision.tool_id).manifest
+        tool_inputs[decision.tool_id] = {
+            "parameters": manifest.parameters,
+            "weights_digest": manifest.weights_digest,
+        }
+    key = content_key(
+        context,
+        selected_versions,
+        pixel_digest=pixel_digest,
+        clinical_task=clinical_task,
+        tool_inputs=tool_inputs,
+    )
+    bundle_id = content_id("bnd", key)
 
     runs: list[ToolRun] = []
     observations = []
@@ -169,7 +210,14 @@ def analyse(
 
         try:
             result = adapter.run(ctx)
-        except AdapterError as exc:
+        except Exception as exc:  # noqa: BLE001 - one tool's crash must not sink the study
+            # AdapterError is the declared failure; anything else is a bug in
+            # the tool, which is still that tool's failure, recorded with its
+            # type, and not a reason to lose every other tool's evidence.
+            tracker.stop()
+            if not isinstance(exc, AdapterError):
+                logger.exception("tool %s crashed", decision.tool_id)
+                exc = AdapterError(f"unexpected {type(exc).__name__}: {exc}")
             runs.append(
                 ToolRun(
                     id=run_id,
@@ -219,7 +267,9 @@ def analyse(
         extras = {
             **adapter.provenance_extras(ctx),
             "parameters": {**entry.manifest.parameters, **result.attributes.get("parameters", {})},
-            "pixel_digest": None,
+            # The digest of the exact voxels the tool was given, so the
+            # provenance names the input rather than claiming none.
+            "pixel_digest": pixel_digest,
         }
         provenance = build_provenance(
             manifest=entry.manifest,
@@ -298,6 +348,10 @@ def analyse(
     )
 
     report_started = time.monotonic()
+    # What ingest could not read belongs in the report, not only in a log.
+    ingest_notes = [*study.dropped, *study.warnings]
+    if ingest_notes:
+        warnings.setdefault("ingest", []).extend(ingest_notes)
     report = build_report(bundle, narrative_config=narrative, tool_warnings=warnings)
     bundle = bundle.model_copy(
         update={
@@ -311,7 +365,9 @@ def analyse(
         }
     )
 
-    return AnalysisResult(bundle=bundle, plan=plan, study=context, warnings=warnings)
+    return AnalysisResult(
+        bundle=bundle, plan=plan, study=context, warnings=warnings, dropped=list(study.dropped)
+    )
 
 
 def _metrics(

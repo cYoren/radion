@@ -107,11 +107,40 @@ def _ucum(unit: str) -> SrCode:
     return SrCode(value=unit, scheme_designator="UCUM", meaning=UCUM_MEANINGS.get(unit, unit))
 
 
+@dataclass(frozen=True)
+class ReleaseSignoff:
+    """A named human's sign-off on one exact result version.
+
+    ``bundle_id`` and ``evidence_digest`` identify the result that was read;
+    ``version`` is the report version that was signed. Without one of these an
+    SR is written as PRELIMINARY / UNVERIFIED, never FINAL.
+    """
+
+    reviewer: str
+    bundle_id: str
+    evidence_digest: str
+    version: int
+    organization: str = "Radion reading room"
+
+
+def deterministic_uid(*parts: object) -> str:
+    """A DICOM UID that is a pure function of ``parts``.
+
+    A retried job (the first attempt lost its lease after STOW-RS succeeded)
+    must write the same SOP and series instance UIDs, so the archive
+    deduplicates the second push instead of holding two copies of one result.
+    """
+    return generate_uid(entropy_srcs=[str(part) for part in parts])
+
+
 @dataclass
 class ExportResult:
     seg_paths: list[Path] = field(default_factory=list)
     sr_path: Path | None = None
     notes: list[str] = field(default_factory=list)
+
+    #: True only when the SR was written FINAL/VERIFIED under a sign-off.
+    final: bool = False
 
     @property
     def any(self) -> bool:
@@ -136,6 +165,8 @@ def build_segmentation(
     segment: dict,
     series_number: int,
     content_description: str,
+    series_instance_uid: str | None = None,
+    sop_instance_uid: str | None = None,
 ) -> Dataset:
     """Build a binary DICOM SEG for one segment.
 
@@ -179,9 +210,9 @@ def build_segmentation(
         pixel_array=pixel_array,
         segmentation_type=SegmentationTypeValues.BINARY,
         segment_descriptions=[description],
-        series_instance_uid=generate_uid(),
+        series_instance_uid=series_instance_uid or generate_uid(),
         series_number=series_number,
-        sop_instance_uid=generate_uid(),
+        sop_instance_uid=sop_instance_uid or generate_uid(),
         instance_number=1,
         manufacturer="radion",
         manufacturer_model_name="radion evidence engine",
@@ -210,8 +241,16 @@ def build_measurement_report(
     bundle: EvidenceBundle,
     evidence_images: list[Dataset],
     seg_datasets: Iterable[Dataset] = (),
+    release: ReleaseSignoff | None = None,
+    series_instance_uid: str | None = None,
+    sop_instance_uid: str | None = None,
 ) -> Dataset:
     """Build a Comprehensive 3D SR containing a TID 1500 measurement report.
+
+    The SR is FINAL and VERIFIED (with the reviewer as verifying observer) only
+    when ``release`` signs off this exact bundle. Anything else is written
+    PRELIMINARY / UNVERIFIED and says so in its series description, because an
+    archive treats a FINAL SR as a released clinical result.
 
     Every SOP instance referenced from the content must also appear in
     ``evidence``; highdicom validates this and refuses to build an SR whose
@@ -291,20 +330,36 @@ def build_measurement_report(
         imaging_measurements=groups,
     )
 
+    signed = release is not None and release.bundle_id == bundle.bundle_id
     sr = Comprehensive3DSR(
         evidence=[*evidence_images, *segs],
         content=report,
-        series_instance_uid=generate_uid(),
+        series_instance_uid=series_instance_uid or generate_uid(),
         series_number=9001,
-        sop_instance_uid=generate_uid(),
+        sop_instance_uid=sop_instance_uid or generate_uid(),
         instance_number=1,
         manufacturer="radion",
         is_complete=True,
-        is_final=True,
-        is_verified=False,
+        is_final=signed,
+        is_verified=signed,
+        verifying_observer_name=_person_name(release.reviewer) if signed else None,
+        verifying_organization=release.organization if signed else None,
     )
-    sr.SeriesDescription = "Radion AI evidence (TID 1500)"
+    sr.SeriesDescription = (
+        "Radion AI evidence (TID 1500)"
+        if signed
+        else "PRELIMINARY unreviewed - Radion AI evidence"
+    )
     return sr
+
+
+def _person_name(name: str) -> str:
+    """DICOM PN from a free-text reviewer name ("Ana Lima" -> "Lima^Ana")."""
+    name = " ".join(name.split())
+    if "^" in name or " " not in name:
+        return name[:64]
+    first, _, last = name.rpartition(" ")
+    return f"{last}^{first}"[:64]
 
 
 def _device_uid() -> str:
@@ -351,8 +406,13 @@ def export_evidence(
     artifacts: ArtifactStore,
     out_dir: Path,
     max_segments: int = 24,
+    release: ReleaseSignoff | None = None,
 ) -> ExportResult:
     """Write SEG and SR for a bundle.
+
+    UIDs are derived from the bundle (and, for the SR, from the sign-off), so a
+    retry writes byte-for-byte the same identities and the archive does not
+    collect duplicates. ``release`` decides whether the SR is FINAL.
 
     ``read_instance(series_uid, sop_uid)`` is supplied by the caller so this
     module never needs to know whether pixels come from DICOMweb or a folder.
@@ -421,6 +481,12 @@ def export_evidence(
                 },
                 series_number=series_number,
                 content_description=f"Radion AI {spec['label']}",
+                series_instance_uid=deterministic_uid(
+                    "seg-series", bundle.bundle_id, artifact_id, mask_ref.segment_number
+                ),
+                sop_instance_uid=deterministic_uid(
+                    "seg-sop", bundle.bundle_id, artifact_id, mask_ref.segment_number
+                ),
             )
             path = out_dir / f"seg_{segmentation.SOPInstanceUID}.dcm"
             segmentation.save_as(path, enforce_file_format=True)
@@ -442,7 +508,21 @@ def export_evidence(
             if not needed_uids and instance_uids:
                 needed_uids.append(instance_uids[0])
             evidence_images = [read_instance(primary.series_uid, uid) for uid in needed_uids]
-        sr = build_measurement_report(bundle=bundle, evidence_images=evidence_images, seg_datasets=seg_datasets)
+        signed = release is not None and release.bundle_id == bundle.bundle_id
+        sr_state = (
+            ("final", release.reviewer, release.evidence_digest, release.version)
+            if signed
+            else ("preliminary", bundle.evidence_digest)
+        )
+        sr = build_measurement_report(
+            bundle=bundle,
+            evidence_images=evidence_images,
+            seg_datasets=seg_datasets,
+            release=release if signed else None,
+            series_instance_uid=deterministic_uid("sr-series", bundle.bundle_id, *sr_state),
+            sop_instance_uid=deterministic_uid("sr-sop", bundle.bundle_id, *sr_state),
+        )
+        result.final = signed
         sr_path = out_dir / f"sr_{sr.SOPInstanceUID}.dcm"
         sr.save_as(sr_path, enforce_file_format=True)
         result.sr_path = sr_path
@@ -457,6 +537,8 @@ def export_evidence(
 
 __all__ = [
     "ExportResult",
+    "ReleaseSignoff",
+    "deterministic_uid",
     "ExportError",
     "build_segmentation",
     "build_measurement_report",

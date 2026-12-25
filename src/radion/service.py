@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import logging
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from radion.config import Settings, get_settings
 from radion.dicom.client import DicomwebClient
 from radion.dicom.ingest import DicomwebSource, DirectorySource, StudySource
-from radion.export.dicom_objects import ExportResult, export_evidence
+from radion.domain.enums import RunStatus
+from radion.export.dicom_objects import ExportResult, ReleaseSignoff, export_evidence
 from radion.pipeline.orchestrator import AnalysisResult, analyse
 from radion.reasoning.narrative import NarrativeConfig
 from radion.storage.artifacts import ArtifactStore
@@ -81,6 +82,67 @@ class PersistedAnalysis:
     result: AnalysisResult
     export: ExportResult | None
     exported_series: list[str]
+    #: ``done``: every selected tool ran and every requested export/STOW
+    #: succeeded. ``partial``: the analysis is stored but something did not
+    #: happen (see ``problems``). ``failed``: no tool produced a result.
+    outcome: str = "done"
+    problems: list[str] = field(default_factory=list)
+    #: How the stored run relates to an existing one with the same bundle id.
+    stored: str = "inserted"
+
+    @property
+    def bundle_id(self) -> str:
+        return self.result.bundle.bundle_id
+
+
+def tool_outcome(result: AnalysisResult) -> tuple[str, list[str]]:
+    """``done``/``partial``/``failed`` for the tools alone, with the reasons.
+
+    A study where every selected tool failed or abstained (or none was
+    selected) still yields a bundle that explains why, but it is not a
+    successful analysis and must not be reported as one.
+    """
+    selected = {d.tool_id for d in result.plan.selected}
+    runs = [r for r in result.bundle.runs if r.tool_id in selected and r.status is not RunStatus.SKIPPED]
+    succeeded = [r for r in runs if r.status is RunStatus.SUCCEEDED]
+    problems = [
+        f"{r.tool_id} {r.status.value}: {r.error or r.skipped_reason or 'no result'}"
+        for r in runs
+        if r.status is not RunStatus.SUCCEEDED
+    ]
+    if not selected:
+        return "failed", ["no analysis tool was selected for this study"]
+    if not succeeded:
+        return "failed", ["no analysis tool produced a result", *problems]
+    return ("partial" if problems else "done"), problems
+
+
+def release_for(store: Store, bundle, settings: Settings | None = None) -> ReleaseSignoff | None:
+    """The sign-off that lets this exact result leave as a FINAL SR, if any.
+
+    A report signed by a named reviewer releases the bundle it was signed
+    against, and only while that bundle still has the digest that was read: a
+    re-analysis that changed the result, or an edit after signing, needs a new
+    signature.
+    """
+    report = store.get_study_report(bundle.study.study_uid)
+    if not report or report.get("status") != "signed":
+        return None
+    if report.get("signed_bundle_id") != bundle.bundle_id:
+        return None
+    if report.get("signed_digest") != bundle.evidence_digest:
+        return None
+    reviewer = str(report.get("signed_by") or "").strip()
+    if not reviewer:
+        return None
+    organization = (settings or get_settings()).report_organization
+    return ReleaseSignoff(
+        reviewer=reviewer,
+        bundle_id=bundle.bundle_id,
+        evidence_digest=bundle.evidence_digest,
+        version=int(report.get("version") or 1),
+        organization=organization,
+    )
 
 
 def analyse_and_persist(
@@ -105,38 +167,59 @@ def analyse_and_persist(
         narrative=narrative_from_settings(settings),
     )
     bundle = result.bundle
+    study_uid = bundle.study.study_uid
+    outcome, problems = tool_outcome(result)
+    if result.dropped:
+        # Only reachable with RADION_INGEST_ALLOW_PARTIAL: the analysis saw
+        # less than the study holds, which is never a clean success.
+        problems.extend(f"not read: {note}" for note in result.dropped)
 
     store.upsert_study(_study_row(result))
-    store.save_run(
+    stored = store.save_run(
         bundle_id=bundle.bundle_id,
-        study_uid=bundle.study.study_uid,
+        study_uid=study_uid,
         pipeline_version=bundle.pipeline_version,
         evidence=bundle.model_dump(mode="json"),
         report=bundle.report.model_dump(mode="json") if bundle.report else None,
         metrics=bundle.metrics.model_dump(mode="json"),
         tool_ids=[d.tool_id for d in result.plan.selected],
         content_key=bundle.bundle_id,
+        evidence_digest=bundle.evidence_digest,
     )
-    store.touch_study_analyzed(bundle.study.study_uid)
+    if stored == "replaced":
+        problems.append(
+            f"bundle {bundle.bundle_id} was stored before with a different result; "
+            "the stored copy was replaced and any sign-off on it no longer applies"
+        )
+    store.touch_study_analyzed(study_uid)
     store.audit(
         action="analyse",
-        study_uid=bundle.study.study_uid,
+        study_uid=study_uid,
         detail={
             "bundle_id": bundle.bundle_id,
+            "evidence_digest": bundle.evidence_digest,
             "tools": [d.tool_id for d in result.plan.selected],
             "findings": len(bundle.findings),
+            "outcome": outcome,
+            "problems": problems,
+            "stored": stored,
         },
+        success=outcome != "failed",
     )
 
     export_result: ExportResult | None = None
     exported_series: list[str] = []
+    source_stowed = True
 
     if stow:
         # The archive must hold the pixels before it holds overlays: a SEG whose
         # source series is absent is unviewable and unverifiable.
-        _stow_source(source, bundle.study.study_uid, settings, store)
+        source_stowed, stow_error = _stow_source(source, study_uid, settings, store)
+        if not source_stowed:
+            problems.append(f"source images not stored in the archive: {stow_error}")
 
     if export:
+        release = release_for(store, bundle, settings)
         out_dir = settings.work_dir / "exports" / bundle.bundle_id
         if out_dir.exists():
             shutil.rmtree(out_dir)
@@ -145,8 +228,9 @@ def analyse_and_persist(
         volume = None
         if primary is not None:
             volume = _primary_instance_uids(source, primary.series_uid)
+        export_ok = True
         if bundle.study.classification.is_projection:
-            store.audit(action="export_skipped", study_uid=bundle.study.study_uid, detail={"reason": "planar radiograph: DICOM SEG/SR export not supported yet"})
+            store.audit(action="export_skipped", study_uid=study_uid, detail={"reason": "planar radiograph: DICOM SEG/SR export not supported yet"})
         elif volume:
             try:
                 export_result = export_evidence(
@@ -155,17 +239,56 @@ def analyse_and_persist(
                     instance_uids=volume,
                     artifacts=artifacts,
                     out_dir=out_dir,
+                    release=release,
                 )
             except Exception as exc:  # noqa: BLE001 - export must not lose the analysis
                 logger.warning("DICOM export failed for %s: %s", bundle.bundle_id, exc)
-                store.audit(action="export_failed", study_uid=bundle.study.study_uid, detail={"error": str(exc)}, success=False)
+                export_ok = False
+                problems.append(f"DICOM export failed: {type(exc).__name__}: {exc}")
+                store.audit(action="export_failed", study_uid=study_uid, detail={"error": str(exc)}, success=False)
         (out_dir / "evidence.json").write_text(_json(bundle.model_dump(mode="json")), encoding="utf-8")
-        store.audit(action="export", study_uid=bundle.study.study_uid, detail={"dir": str(out_dir)})
+        store.audit(
+            action="export",
+            study_uid=study_uid,
+            detail={
+                "dir": str(out_dir),
+                "seg": len(export_result.seg_paths) if export_result else 0,
+                "sr": export_result.sr_instance_uid if export_result else None,
+                "sr_state": (
+                    ("final" if export_result.final else "preliminary")
+                    if export_result and export_result.sr_path
+                    else None
+                ),
+                "notes": list(export_result.notes) if export_result else [],
+            },
+            success=export_ok,
+        )
 
-        if stow and export_result is not None and export_result.seg_paths:
-            exported_series = _stow(export_result, bundle.study.study_uid, settings, store)
+        if stow and export_result is not None and export_result.any:
+            if not source_stowed:
+                # Overlays without their pixels are unviewable and unverifiable.
+                problems.append("SEG/SR not sent to the archive because the source images were not stored")
+                store.audit(
+                    action="stow_skipped",
+                    study_uid=study_uid,
+                    detail={"reason": "source STOW failed"},
+                    success=False,
+                )
+            else:
+                exported_series, stow_error = _stow(export_result, study_uid, settings, store)
+                if stow_error:
+                    problems.append(f"SEG/SR not stored in the archive: {stow_error}")
 
-    return PersistedAnalysis(result=result, export=export_result, exported_series=exported_series)
+    if outcome == "done" and problems:
+        outcome = "partial"
+    return PersistedAnalysis(
+        result=result,
+        export=export_result,
+        exported_series=exported_series,
+        outcome=outcome,
+        problems=problems,
+        stored=stored,
+    )
 
 
 def _primary_instance_uids(source: StudySource, series_uid: str) -> list[str]:
@@ -178,8 +301,15 @@ def _primary_instance_uids(source: StudySource, series_uid: str) -> list[str]:
     return []
 
 
-def _stow_source(source: StudySource, study_uid: str, settings: Settings, store: Store, batch_size: int = 40) -> None:
-    """Push source instances to the archive (idempotent: Orthanc deduplicates)."""
+def _stow_source(
+    source: StudySource, study_uid: str, settings: Settings, store: Store, batch_size: int = 40
+) -> tuple[bool, str | None]:
+    """Push source instances to the archive (idempotent: Orthanc deduplicates).
+
+    Returns ``(ok, error)``. The study uid the archive is told is the one the
+    source itself carries, never a requested one: a folder that holds another
+    study must not be filed under the uid somebody asked for.
+    """
     from radion.dicom.ingest import DicomwebSource, DirectorySource
 
     if isinstance(source, DirectorySource):
@@ -187,7 +317,11 @@ def _stow_source(source: StudySource, study_uid: str, settings: Settings, store:
     elif isinstance(source, DicomwebSource):
         series_uids = [qido.series_uid for qido in source._series]
     else:
-        return
+        return True, None
+    if source.study_uid != study_uid:
+        error = f"source holds study {source.study_uid}, not {study_uid}"
+        store.audit(action="stow_source_failed", study_uid=study_uid, detail={"error": error}, success=False)
+        return False, error
 
     client = DicomwebClient(settings.dicomweb_url, headers=_dicom_headers(settings))
     stored = 0
@@ -199,6 +333,8 @@ def _stow_source(source: StudySource, study_uid: str, settings: Settings, store:
                 dataset = source.read_instance(series_uid, sop_uid)
                 if str(getattr(dataset, "Modality", "")) in ("SEG", "SR"):
                     continue
+                if str(getattr(dataset, "StudyInstanceUID", "")) != study_uid:
+                    raise ServiceError(f"instance {sop_uid} belongs to another study")
                 batch.append(dataset)
                 if len(batch) >= batch_size:
                     client.store(study_uid, batch)
@@ -209,43 +345,63 @@ def _stow_source(source: StudySource, study_uid: str, settings: Settings, store:
                 stored += len(batch)
     except Exception as exc:  # noqa: BLE001 - never lose an analysis over an upload
         logger.warning("source upload failed: %s", exc)
+        error = f"{type(exc).__name__}: {exc}"
         store.audit(
             action="stow_source_failed",
             study_uid=study_uid,
-            detail={"error": f"{type(exc).__name__}: {exc}"},
+            detail={"error": error, "stored_before_failure": stored},
             success=False,
         )
-        return
+        return False, error
     finally:
         client.close()
     if stored:
         store.audit(action="stow_source", study_uid=study_uid, detail={"instances": stored})
+    return True, None
 
 
-def _stow(export_result: ExportResult, study_uid: str, settings: Settings, store: Store) -> list[str]:
-    """Send SEG/SR back to the archive so the viewer and PACS can see them."""
+def _stow(
+    export_result: ExportResult, study_uid: str, settings: Settings, store: Store
+) -> tuple[list[str], str | None]:
+    """Send SEG/SR back to the archive so the viewer and PACS can see them.
+
+    Returns ``(series, error)``; ``error`` is ``None`` only when every object
+    was accepted.
+    """
     from pydicom import dcmread
 
     datasets = [dcmread(path) for path in [*export_result.seg_paths, *([export_result.sr_path] if export_result.sr_path else [])]]
     if not datasets:
-        return []
+        return [], None
     client = DicomwebClient(settings.dicomweb_url, headers=_dicom_headers(settings))
     try:
         client.store(study_uid, datasets)
     except Exception as exc:  # noqa: BLE001 - an unreachable archive must not lose the analysis
         logger.warning("STOW-RS failed: %s", exc)
+        error = f"{type(exc).__name__}: {exc}"
         store.audit(
             action="stow_failed",
             study_uid=study_uid,
-            detail={"error": f"{type(exc).__name__}: {exc}"},
+            detail={
+                "error": error,
+                "objects": [str(ds.SOPInstanceUID) for ds in datasets],
+            },
             success=False,
         )
-        return []
+        return [], error
     finally:
         client.close()
     series = [str(ds.SeriesInstanceUID) for ds in datasets]
-    store.audit(action="stow", study_uid=study_uid, detail={"series": series, "count": len(datasets)})
-    return series
+    store.audit(
+        action="stow",
+        study_uid=study_uid,
+        detail={
+            "series": series,
+            "count": len(datasets),
+            "sr_state": "final" if export_result.final else "preliminary",
+        },
+    )
+    return series, None
 
 
 def _study_row(result: AnalysisResult) -> dict:
@@ -315,7 +471,9 @@ def enqueue_analysis(
     return JobQueue(store).enqueue(**job)
 
 
-def process_job(job: dict, *, settings: Settings | None = None, store: Store | None = None) -> str:
+def process_job(
+    job: dict, *, settings: Settings | None = None, store: Store | None = None
+) -> PersistedAnalysis:
     settings = settings or get_settings()
     store = store or Store(settings.database_url)
     payload = job.get("payload") or {}
@@ -324,6 +482,11 @@ def process_job(job: dict, *, settings: Settings | None = None, store: Store | N
         payload.get("source_value") or job["study_uid"],
         settings,
     )
+    if source.study_uid != job["study_uid"]:
+        raise ServiceError(
+            f"job for study {job['study_uid']} resolved to a source holding study "
+            f"{source.study_uid}; refusing to analyse it under the wrong identity"
+        )
     persisted = analyse_and_persist(
         source,
         settings=settings,
@@ -332,7 +495,7 @@ def process_job(job: dict, *, settings: Settings | None = None, store: Store | N
         export=settings.export_dicom,
         stow=bool(settings.dicomweb_url),
     )
-    return persisted.result.bundle.bundle_id
+    return persisted
 
 
 def _contained_study_dir(base: Path, study_uid: str) -> Path | None:
@@ -351,16 +514,32 @@ def _contained_study_dir(base: Path, study_uid: str) -> Path | None:
 def _resolve_study_source(study_uid: str, settings: Settings) -> StudySource:
     stowed = _contained_study_dir(settings.work_dir / "local_studies", study_uid)
     if stowed is not None:
-        return DirectorySource(stowed)
+        return _matching_directory(stowed, study_uid)
     if settings.ingest_dir.is_dir():
         candidate = _contained_study_dir(settings.ingest_dir, study_uid)
         if candidate is not None:
-            return DirectorySource(candidate)
+            return _matching_directory(candidate, study_uid)
         if any(settings.ingest_dir.glob("*.dcm")):
             src = DirectorySource(settings.ingest_dir)
             if src.study_uid == study_uid:
                 return src
     return open_source("dicomweb", study_uid, settings)
+
+
+def _matching_directory(root: Path, study_uid: str) -> DirectorySource:
+    """A folder named for a study must hold that study and nothing else.
+
+    The folder name is only a hint; the files' own StudyInstanceUID decides. A
+    folder holding another study would otherwise be analysed, stored and
+    STOWed under the uid that was asked for.
+    """
+    source = DirectorySource(root)
+    if source.study_uid != study_uid:
+        raise ServiceError(
+            f"the folder for study {study_uid} holds study {source.study_uid}; refusing to "
+            "analyse or export it under the wrong identity"
+        )
+    return source
 
 
 def refuse_off_phase(measurements: list[tuple[str, dict]]) -> None:
@@ -754,6 +933,9 @@ def annotations_for(
             raise ServiceError("the study has no volumetric primary series to reference")
         loaded_vol = loaded_study.volumes[primary.series_uid]
         refuse_off_phase(req_meas)
+        # Session measurements are an agent's or a reader's working marks, not a
+        # signed report, so their SR always goes out PRELIMINARY.
+        release = None
         bundle = _session_annotation_bundle(
             study_context=study_context,
             loaded_volume=loaded_vol,
@@ -782,6 +964,13 @@ def annotations_for(
         primary = bundle.study.primary_series()
         if primary is None:
             raise ServiceError("the bundle has no primary series to reference")
+        stored_digest = run.get("evidence_digest")
+        if stored_digest and stored_digest != bundle.evidence_digest:
+            raise ServiceError(
+                f"the stored bundle {bundle.bundle_id} does not match its recorded digest; "
+                "re-run the analysis before exporting it"
+            )
+        release = release_for(store, bundle, settings)
         loaded_study = load_study(source)
         if primary.series_uid in loaded_study.volumes:
             volume = list(loaded_study.volumes[primary.series_uid].instances)
@@ -798,13 +987,15 @@ def annotations_for(
         instance_uids=volume,
         artifacts=artifacts,
         out_dir=out_dir,
+        release=release,
     )
     if use_session_annotations and not result.any:
         detail = "; ".join(result.notes) if result.notes else "no exportable SR or SEG objects produced"
         raise ServiceError(f"failed to export session annotations: {detail}")
     stored_series: list[str] = []
+    stow_error: str | None = None
     if stow:
-        stored_series = _stow(result, study_uid, settings, store)
+        stored_series, stow_error = _stow(result, study_uid, settings, store)
     store.audit(
         action="export_annotations",
         study_uid=study_uid,
@@ -813,8 +1004,11 @@ def annotations_for(
             "mask_ids": mask_ids or [],
             "seg": len(result.seg_paths),
             "sr": result.sr_instance_uid,
+            "sr_state": "final" if result.final else "preliminary",
             "stored": bool(stored_series),
+            "stow_error": stow_error,
         },
+        success=stow_error is None,
     )
     return {
         "study_uid": study_uid,
@@ -822,11 +1016,24 @@ def annotations_for(
         "seg_instance_uids": [path.stem.removeprefix("seg_") for path in result.seg_paths],
         "stored": bool(stored_series),
         "stored_series": stored_series,
+        "stow_error": stow_error,
+        "sr_state": "final" if result.final else "preliminary",
         "directory": str(out_dir),
-        "note": (
-            "Pushed DICOM SEG/SR to the archive for OHIF."
-            if stored_series
-            else "Written to the export directory. Nothing was pushed to a PACS: that is a "
-            "separate, deliberate act against a named archive."
-        ),
+        "note": _export_note(stored_series, stow_error, final=result.final),
     }
+
+
+def _export_note(stored_series: list[str], stow_error: str | None, *, final: bool) -> str:
+    state = (
+        "The SR is FINAL, signed by the reviewer named in it."
+        if final
+        else "The SR is PRELIMINARY: no named reviewer has signed this exact result."
+    )
+    if stow_error:
+        return f"The archive refused the SEG/SR ({stow_error}); they are in the export directory. {state}"
+    if stored_series:
+        return f"Pushed DICOM SEG/SR to the archive for OHIF. {state}"
+    return (
+        "Written to the export directory. Nothing was pushed to a PACS: that is a "
+        f"separate, deliberate act against a named archive. {state}"
+    )

@@ -127,8 +127,12 @@ class DicomwebClient:
         response = self._check(self._client.get(url, params={"includefield": "all", "limit": 5000}))
         return _as_list(response.json())
 
-    def query_studies(self, limit: int = 50) -> list[dict]:
-        response = self._check(self._client.get(self._url("studies"), params={"limit": limit}))
+    def query_studies(self, limit: int = 50, *, study_uid: str | None = None) -> list[dict]:
+        """QIDO-RS studies; ``study_uid`` filters to that one study."""
+        params: dict[str, object] = {"limit": limit}
+        if study_uid:
+            params["StudyInstanceUID"] = study_uid
+        response = self._check(self._client.get(self._url("studies"), params=params))
         return _as_list(response.json())
 
     # -- WADO -------------------------------------------------------------

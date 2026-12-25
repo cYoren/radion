@@ -70,6 +70,31 @@ def ask_stop() -> None:
     _STOP = True
 
 
+# In-process worker liveness, for /healthz. ``None`` means this process never
+# started one (a separate `radion worker` is not this process's to report).
+_IN_PROCESS: dict[str, object] = {"thread": None, "beat": 0.0}
+#: A loop that has not come round for this long is stuck, not just busy idle.
+#: A job in progress beats too (see ``run_worker``), so a long analysis is
+#: not mistaken for a dead worker.
+STALE_AFTER_S = 120.0
+
+
+def _beat() -> None:
+    _IN_PROCESS["beat"] = time.monotonic()
+
+
+def in_process_worker_state() -> str | None:
+    """``alive``, ``stale`` or ``dead`` for this process's worker thread; else None."""
+    thread = _IN_PROCESS.get("thread")
+    if thread is None:
+        return None
+    if not thread.is_alive():  # type: ignore[attr-defined]
+        return "dead"
+    if time.monotonic() - float(_IN_PROCESS.get("beat") or 0.0) > STALE_AFTER_S:
+        return "stale"
+    return "alive"
+
+
 def start_background_worker(worker_id: str = "in-process", *, migrate: bool = True) -> threading.Thread:
     """Run the worker loop on a thread of a long-lived process.
 
@@ -89,6 +114,8 @@ def start_background_worker(worker_id: str = "in-process", *, migrate: bool = Tr
             logger.exception("in-process worker stopped on an error")
 
     thread = threading.Thread(target=_run, name="in-process-worker", daemon=True)
+    _beat()
+    _IN_PROCESS["thread"] = thread
     thread.start()
     logger.info("in-process worker started")
     return thread
@@ -130,6 +157,7 @@ def run_worker(
     logger.info("worker %s started", queue.worker_id)
     processed = 0
     while not _STOP:
+        _beat()
         if _stop_requested(settings):
             logger.info("stop requested via %s; exiting", stop_file(settings))
             break
@@ -142,22 +170,47 @@ def run_worker(
 
         logger.info("claimed job %s (%s) for study %s", job["id"], job["kind"], job["study_uid"])
         started = time.monotonic()
+        heartbeat = _Heartbeat(lambda job_id=job["id"]: queue.renew(job_id))
+        heartbeat.start()
         try:
-            bundle_id = process_job(job, settings=settings, store=store)
-            queue.complete(job["id"])
-            processed += 1
-            logger.info(
-                "job %s done in %.1fs -> %s", job["id"], time.monotonic() - started, bundle_id
-            )
+            try:
+                persisted = process_job(job, settings=settings, store=store)
+            finally:
+                heartbeat.stop()
+            note = "; ".join(persisted.problems) or None
+            # Compare-and-set on the lease: if this worker stalled past the
+            # visibility timeout, the job was requeued (and maybe finished by
+            # another worker); our late answer must not overwrite that.
+            if queue.complete(job["id"], outcome=persisted.outcome, note=note):
+                processed += 1
+                logger.info(
+                    "job %s %s in %.1fs -> %s",
+                    job["id"],
+                    persisted.outcome,
+                    time.monotonic() - started,
+                    persisted.bundle_id,
+                )
+                if persisted.outcome != "done":
+                    store.audit(
+                        action=f"job_{persisted.outcome}",
+                        study_uid=job["study_uid"],
+                        detail={"job_id": job["id"], "problems": persisted.problems},
+                        success=False,
+                    )
+            else:
+                _lease_lost(store, job, persisted.outcome)
         except Exception as exc:  # noqa: BLE001 - one bad study must not kill the worker
             logger.exception("job %s failed", job["id"])
             status = queue.fail(job["id"], f"{type(exc).__name__}: {exc}")
-            store.audit(
-                action="job_failed",
-                study_uid=job["study_uid"],
-                detail={"job_id": job["id"], "error": str(exc), "outcome": status},
-                success=False,
-            )
+            if status == "lease_lost":
+                _lease_lost(store, job, "failed")
+            else:
+                store.audit(
+                    action="job_failed",
+                    study_uid=job["study_uid"],
+                    detail={"job_id": job["id"], "error": str(exc), "outcome": status},
+                    success=False,
+                )
         if once:
             break
 
@@ -167,6 +220,48 @@ def run_worker(
     _clear_stop_file(settings)
     logger.info("worker stopped after %d job(s)", processed)
     return processed
+
+
+class _Heartbeat:
+    """Keeps the liveness beat and the job's lease fresh while one job runs."""
+
+    def __init__(self, renew=None, interval_s: float = 15.0) -> None:
+        self._stop = threading.Event()
+        self._interval = interval_s
+        self._renew = renew
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        def _run() -> None:
+            while not self._stop.wait(self._interval):
+                _beat()
+                if self._renew is not None:
+                    # Extend the job's lease so a long analysis is not reclaimed
+                    # and run twice; a lost lease stays lost (renew is a CAS).
+                    try:
+                        self._renew()
+                    except Exception:  # noqa: BLE001 - a missed renewal is retried next beat
+                        logger.debug("lease renewal failed", exc_info=True)
+
+        self._thread = threading.Thread(target=_run, name="worker-heartbeat", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def _lease_lost(store: Store, job: dict, outcome: str) -> None:
+    logger.warning(
+        "job %s: lease lost before it could be closed as %s; the newer state was kept",
+        job["id"],
+        outcome,
+    )
+    store.audit(
+        action="job_lease_lost",
+        study_uid=job["study_uid"],
+        detail={"job_id": job["id"], "would_have_been": outcome},
+        success=False,
+    )
 
 
 def main() -> int:

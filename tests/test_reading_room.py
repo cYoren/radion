@@ -786,3 +786,107 @@ def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_
     assert after.status_code == 200
     assert after.json()["bundle_id"] == bundle_id
     assert after.json()["analyses"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# Review gate (issue #15)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
+    rr_client, phantom_dir, db_url
+):
+    from radion.config import get_settings
+    from radion.service import annotations_for
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        for dcm_path in sorted(phantom_dir.glob("*.dcm")):
+            zf.write(dcm_path, arcname=dcm_path.name)
+    uploaded = rr_client.post(
+        "/api/v1/studies/upload",
+        files=[("files", ("phantom.zip", zip_buf.getvalue(), "application/zip"))],
+        data={"analyse": "false"},
+    ).json()
+    study_uid = uploaded["study_uid"]
+    analysed = rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert analysed.status_code == 200, analysed.text
+    url = f"/api/v1/studies/{study_uid}/report"
+
+    # No named reviewer: no signature, and no silent "local-reviewer" default.
+    assert rr_client.post(url, json={"sign": True}).status_code == 422
+    draft = rr_client.post(url, json={"version": 0})
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["report"]["status"] == "draft"
+    assert draft.json()["report"]["reviewer"] is None
+    assert draft.json()["report"]["version"] == 1
+
+    # A second tab still holding version 0 must not overwrite version 1.
+    stale = rr_client.post(url, json={"version": 0, "reviewer": "dr.silva"})
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["version"] == 1
+
+    # Findings still pending review: signing is refused, the draft is kept.
+    pending = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})
+    assert pending.status_code == 409
+    assert "pending review" in pending.text
+
+    # Unsigned: an SR written now is preliminary.
+    settings = get_settings()
+    assert annotations_for(study_uid, settings)["sr_state"] == "preliminary"
+
+    from radion.storage.db import Store
+
+    evidence = Store(db_url).latest_run(study_uid)["evidence"]
+    findings = [f["id"] for f in evidence["findings"] if f.get("presence") == "present"]
+    for finding_id in findings:
+        reviewed = rr_client.post(
+            f"/api/v1/findings/{finding_id}/review",
+            json={"run_id": "compiler", "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+        )
+        assert reviewed.status_code == 200, reviewed.text
+    assert rr_client.get(url).json()["counts"]["pending"] == 0
+
+    signed = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})
+    assert signed.status_code == 200, signed.text
+    body = signed.json()["report"]
+    assert body["status"] == "signed"
+    assert body["signed_by"] == "Ana Silva"
+    assert body["signed_bundle_id"] and body["signed_digest"].startswith("sha256:")
+    assert annotations_for(study_uid, settings)["sr_state"] == "final"
+
+    # Editing after signing drops the signature: the signed text is gone.
+    edited = rr_client.post(url, json={"version": 2, "reviewer": "Ana Silva", "impression": ["edited"]})
+    assert edited.json()["report"]["status"] == "draft"
+    assert annotations_for(study_uid, settings)["sr_state"] == "preliminary"
+
+
+def test_a_run_from_another_study_cannot_feed_this_report():
+    from types import SimpleNamespace
+
+    from radion.api.reading_room import build_study_report_draft
+
+    class Ledger:
+        def runs_for_study(self, study_uid, limit=10):
+            return []
+
+        def get_run(self, run_id):
+            return SimpleNamespace(run_id=run_id, study_uid="9.9.9.other", findings=())
+
+        def calls(self, run_id):
+            return []
+
+    class Store:
+        def get_study(self, uid):
+            return {"study_uid": uid, "modality": "CT", "body_region": "chest"}
+
+    with pytest.raises(ValueError, match="another study"):
+        build_study_report_draft(
+            store=Store(), ledger=Ledger(), study_uid="1.2.3", run_id="run-of-other-study"
+        )

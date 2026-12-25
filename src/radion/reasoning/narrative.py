@@ -53,7 +53,19 @@ class NarrativeConfig:
 
     @property
     def is_local(self) -> bool:
-        return self.provider in ("ollama", "llamacpp", "local")
+        """A local provider kind *and* an endpoint on this machine.
+
+        An Ollama server on another host receives the evidence just as a cloud
+        API does, so the provider name alone does not make a call local.
+        """
+        if self.provider not in ("ollama", "llamacpp", "local"):
+            return False
+        if not self.base_url:
+            return True
+        from urllib.parse import urlparse
+
+        host = (urlparse(self.base_url).hostname or "").lower()
+        return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
 
 
 @dataclass

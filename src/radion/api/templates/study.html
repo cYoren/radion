@@ -679,7 +679,8 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         </div>
         <div class="vp-group">
           <button type="button" class="btn btn--sm btn--quiet" id="btn-refresh-report">Rebuild</button>
-          <button type="button" class="btn btn--sm" id="btn-save-report">Save report</button>
+          <button type="button" class="btn btn--sm" id="btn-save-report">Save draft</button>
+          <button type="button" class="btn btn--sm" id="btn-sign-report" title="Sign this exact analysis result as the named reviewer. Every finding must be reviewed first.">Sign report</button>
         </div>
       </div>
 
@@ -2223,10 +2224,11 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
   document.getElementById("report-lang").addEventListener("change", function(){ refreshReportDraft(); });
   document.getElementById("btn-refresh-report").addEventListener("click", function(){ refreshReportDraft(null, { regenerate: true }); });
 
-  document.getElementById("btn-save-report").addEventListener("click", function(){
+  function saveReport(sign) {
     const statusEl = document.getElementById("report-save-status");
-    statusEl.textContent = "Saving report and audit attribution…";
+    statusEl.textContent = sign ? "Signing report…" : "Saving draft and audit attribution…";
     const lines = reportImpEdit.value.split("\n").map(function(s){ return s.trim(); }).filter(Boolean);
+    const saved = reportDraft && reportDraft.saved;
     fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/report", {
       method: "POST",
       headers: {
@@ -2239,15 +2241,33 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         run_id: activeRun ? activeRun.run_id : null,
         impression: lines,
         reviewer: window.radionReviewer(),
+        // The version this tab loaded: if someone saved since, the server
+        // answers 409 instead of letting this tab overwrite their report.
+        version: saved ? saved.version : 0,
+        sign: !!sign,
       }),
     })
-      .then(function(r){ return r.json(); })
+      .then(function(r){
+        return r.json().then(function(body){ return { ok: r.ok, status: r.status, body: body }; });
+      })
       .then(function(res){
-        if (reportDraft) reportDraft.saved = res.report;
-        statusEl.textContent = "Saved preliminary report (" + res.report.language.toUpperCase() + ") attributed to " + res.report.reviewer + ".";
+        if (!res.ok) {
+          const detail = res.body && res.body.detail;
+          const msg = (detail && (detail.message || detail)) || ("HTTP " + res.status);
+          statusEl.textContent = (sign ? "Not signed: " : "Not saved: ") + msg;
+          return;
+        }
+        if (reportDraft) reportDraft.saved = res.body.report;
+        const rep = res.body.report;
+        statusEl.textContent = rep.status === "signed"
+          ? "Signed by " + rep.signed_by + " (version " + rep.version + ")."
+          : "Saved draft (" + rep.language.toUpperCase() + ", version " + rep.version + ")" + (rep.reviewer ? " attributed to " + rep.reviewer : "") + ". Drafts are not released.";
       })
       .catch(function(err){ statusEl.textContent = "Save failed: " + err; });
-  });
+  }
+
+  document.getElementById("btn-save-report").addEventListener("click", function(){ saveReport(false); });
+  document.getElementById("btn-sign-report").addEventListener("click", function(){ saveReport(true); });
 
   // De-identified attestation & Pipeline analysis trigger
   const deidBtn = document.getElementById("btn-mark-deid");

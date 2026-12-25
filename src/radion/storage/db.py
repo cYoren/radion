@@ -76,6 +76,7 @@ analysis_runs = Table(
     Column("tool_ids", JSONB),
     # Denormalised for "does this study already have a run with these tools?"
     Column("content_key", String(96), index=True),
+    Column("evidence_digest", String(80)),
 )
 
 jobs = Table(
@@ -212,7 +213,29 @@ DDL = [
         reviewer VARCHAR(128),
         updated_at TIMESTAMPTZ DEFAULT now()
     )""",
+    # Result versioning: the bundle id names the computation, the digest names
+    # what it produced. A sign-off binds to both (see save_study_report).
+    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS evidence_digest VARCHAR(80)",
+    # Review gate: a report is a draft until a named reviewer signs one exact
+    # result version; every save bumps the version so a stale tab conflicts.
+    "ALTER TABLE study_reports ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'draft'",
+    "ALTER TABLE study_reports ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE study_reports ADD COLUMN IF NOT EXISTS signed_by VARCHAR(128)",
+    "ALTER TABLE study_reports ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ",
+    "ALTER TABLE study_reports ADD COLUMN IF NOT EXISTS signed_bundle_id VARCHAR(64)",
+    "ALTER TABLE study_reports ADD COLUMN IF NOT EXISTS signed_digest VARCHAR(80)",
 ]
+
+
+class ReportConflict(RuntimeError):
+    """A report save was based on a version that is no longer current."""
+
+    def __init__(self, current_version: int) -> None:
+        super().__init__(
+            f"the report changed since you opened it (now version {current_version}); "
+            "reload it before saving"
+        )
+        self.current_version = current_version
 
 
 class Store:
@@ -390,18 +413,38 @@ class Store:
         metrics: dict,
         tool_ids: list[str],
         content_key: str,
+        evidence_digest: str | None = None,
     ) -> str:
+        """Store a run; return ``inserted``, ``unchanged`` or ``replaced``.
+
+        The same bundle id with the same digest is the same result and is left
+        alone. The same id with a *different* digest means the stored bundle is
+        stale (a non-deterministic tool, or a key that did not capture an
+        input): the new result replaces it, so what is stored is what was just
+        exported, and any sign-off on the old digest stops matching.
+        """
         with self.conn() as connection:
-            connection.execute(
+            row = connection.execute(
                 text(
                     """
                     INSERT INTO analysis_runs
-                        (bundle_id, study_uid, pipeline_version, evidence, report, metrics, tool_ids, content_key)
+                        (bundle_id, study_uid, pipeline_version, evidence, report, metrics,
+                         tool_ids, content_key, evidence_digest)
                     VALUES
                         (:bundle_id, :study_uid, :pipeline_version,
                          CAST(:evidence AS jsonb), CAST(:report AS jsonb), CAST(:metrics AS jsonb),
-                         CAST(:tool_ids AS jsonb), :content_key)
-                    ON CONFLICT (bundle_id) DO NOTHING
+                         CAST(:tool_ids AS jsonb), :content_key, :evidence_digest)
+                    ON CONFLICT (bundle_id) DO UPDATE SET
+                        evidence = EXCLUDED.evidence,
+                        report = EXCLUDED.report,
+                        metrics = EXCLUDED.metrics,
+                        tool_ids = EXCLUDED.tool_ids,
+                        pipeline_version = EXCLUDED.pipeline_version,
+                        evidence_digest = EXCLUDED.evidence_digest,
+                        created_at = now()
+                    WHERE EXCLUDED.evidence_digest IS NOT NULL
+                      AND analysis_runs.evidence_digest IS DISTINCT FROM EXCLUDED.evidence_digest
+                    RETURNING (xmax = 0) AS inserted
                     """
                 ),
                 {
@@ -413,9 +456,12 @@ class Store:
                     "metrics": json.dumps(metrics),
                     "tool_ids": json.dumps(tool_ids),
                     "content_key": content_key,
+                    "evidence_digest": evidence_digest,
                 },
-            )
-        return bundle_id
+            ).first()
+        if row is None:
+            return "unchanged"
+        return "inserted" if row[0] else "replaced"
 
     def get_run(self, bundle_id: str) -> dict | None:
         with self.conn() as connection:
@@ -625,17 +671,47 @@ class Store:
         impression: list[str],
         links: dict | None = None,
         reviewer: str | None = None,
+        expected_version: int | None = None,
+        sign: bool = False,
+        signed_bundle_id: str | None = None,
+        signed_digest: str | None = None,
     ) -> dict:
+        """Save a report as a draft, or sign it.
+
+        ``expected_version`` is the version the editor loaded; if the stored
+        report has moved on, :class:`ReportConflict` is raised instead of one
+        reviewer silently overwriting another. Every save bumps the version.
+        Signing needs a named reviewer and the exact result (bundle id and
+        evidence digest) the reviewer read; a draft save clears any earlier
+        signature, because the signed text is no longer the stored text.
+        """
+        if sign:
+            if not (reviewer or "").strip():
+                raise ValueError("signing a report needs a named reviewer")
+            if not signed_bundle_id or not signed_digest:
+                raise ValueError("signing a report needs the exact result version that was read")
         with self.conn() as connection:
+            current = connection.execute(
+                text("SELECT version FROM study_reports WHERE study_uid = :uid FOR UPDATE"),
+                {"uid": study_uid},
+            ).first()
+            if expected_version is not None:
+                have = int(current[0]) if current is not None else 0
+                if have != int(expected_version):
+                    raise ReportConflict(have)
             row = connection.execute(
                 text(
                     """
                     INSERT INTO study_reports
-                        (study_uid, run_id, exam_type, language, sections, impression, links, reviewer, updated_at)
+                        (study_uid, run_id, exam_type, language, sections, impression, links,
+                         reviewer, updated_at, status, version, signed_by, signed_at,
+                         signed_bundle_id, signed_digest)
                     VALUES
                         (:study_uid, :run_id, :exam_type, :language,
                          CAST(:sections AS jsonb), CAST(:impression AS jsonb),
-                         CAST(:links AS jsonb), :reviewer, now())
+                         CAST(:links AS jsonb), :reviewer, now(), :status, 1,
+                         :signed_by, CASE WHEN :sign THEN now() END,
+                         :signed_bundle_id, :signed_digest)
                     ON CONFLICT (study_uid) DO UPDATE SET
                         run_id = EXCLUDED.run_id,
                         exam_type = EXCLUDED.exam_type,
@@ -644,6 +720,12 @@ class Store:
                         impression = EXCLUDED.impression,
                         links = EXCLUDED.links,
                         reviewer = EXCLUDED.reviewer,
+                        status = EXCLUDED.status,
+                        version = study_reports.version + 1,
+                        signed_by = EXCLUDED.signed_by,
+                        signed_at = EXCLUDED.signed_at,
+                        signed_bundle_id = EXCLUDED.signed_bundle_id,
+                        signed_digest = EXCLUDED.signed_digest,
                         updated_at = now()
                     RETURNING *
                     """
@@ -656,14 +738,20 @@ class Store:
                     "sections": json.dumps(sections),
                     "impression": json.dumps(impression),
                     "links": json.dumps(links or {}),
-                    "reviewer": reviewer,
+                    "reviewer": (reviewer or "").strip() or None,
+                    "status": "signed" if sign else "draft",
+                    "sign": sign,
+                    "signed_by": (reviewer or "").strip() if sign else None,
+                    "signed_bundle_id": signed_bundle_id if sign else None,
+                    "signed_digest": signed_digest if sign else None,
                 },
             ).mappings().first()
             if not row:
                 return {}
             out = dict(row)
-            if hasattr(out.get("updated_at"), "isoformat"):
-                out["updated_at"] = out["updated_at"].isoformat()
+            for key in ("updated_at", "signed_at"):
+                if hasattr(out.get(key), "isoformat"):
+                    out[key] = out[key].isoformat()
             return out
 
     def get_study_report(self, study_uid: str) -> dict | None:
@@ -675,8 +763,9 @@ class Store:
             if not row:
                 return None
             out = dict(row)
-            if hasattr(out.get("updated_at"), "isoformat"):
-                out["updated_at"] = out["updated_at"].isoformat()
+            for key in ("updated_at", "signed_at"):
+                if hasattr(out.get(key), "isoformat"):
+                    out[key] = out[key].isoformat()
             return out
 
 
@@ -712,21 +801,18 @@ class JobQueue:
         key = idempotency_key or f"{kind}:{study_uid}"
         available = datetime.now(UTC) + timedelta(seconds=delay_s)
         with self.store.conn() as connection:
-            existing = connection.execute(
-                text(
-                    """SELECT id FROM jobs
-                       WHERE idempotency_key = :key AND status IN ('pending', 'running')"""
-                ),
-                {"key": key},
-            ).first()
-            if existing:
-                return None
-            connection.execute(
+            # One statement, so two concurrent enqueues of the same key cannot
+            # both pass a "does it exist" check and have the loser raise on the
+            # partial unique index: the loser gets "already queued" (None).
+            inserted = connection.execute(
                 text(
                     """INSERT INTO jobs (id, kind, study_uid, payload, idempotency_key,
                                          max_attempts, available_at)
                        VALUES (:id, :kind, :study_uid, CAST(:payload AS jsonb), :key,
-                               :max_attempts, :available_at)"""
+                               :max_attempts, :available_at)
+                       ON CONFLICT (idempotency_key) WHERE status IN ('pending', 'running')
+                       DO NOTHING
+                       RETURNING id"""
                 ),
                 {
                     "id": job_id,
@@ -737,7 +823,9 @@ class JobQueue:
                     "max_attempts": max_attempts,
                     "available_at": available,
                 },
-            )
+            ).first()
+        if inserted is None:
+            return None
         return job_id
 
     def claim(self, visibility_timeout_s: float = 900.0) -> dict | None:
@@ -780,26 +868,75 @@ class JobQueue:
             job["id"] = str(job["id"])
             return job
 
-    def complete(self, job_id: str) -> None:
-        with self.store.conn() as connection:
-            connection.execute(
-                text("UPDATE jobs SET status = 'done', updated_at = now() WHERE id = :id"),
-                {"id": job_id},
-            )
+    # A job's terminal verbs are compare-and-set on the lease: the row must still
+    # be ``running`` and still be held by this worker. A worker whose lock was
+    # reclaimed after the visibility timeout (it stalled, the job was requeued
+    # and maybe finished elsewhere) gets ``False`` back instead of overwriting
+    # the newer state. ``partial`` is a terminal outcome for an analysis that
+    # was persisted but did not fully succeed (a tool, the export or the STOW
+    # failed); ``last_error`` says what.
+    TERMINAL_OUTCOMES = ("done", "partial", "failed")
 
-    def fail(self, job_id: str, error: str, *, retry_delay_s: float = 30.0) -> str:
-        """Mark failed; retry with backoff if attempts remain. Returns final status."""
+    def complete(self, job_id: str, *, outcome: str = "done", note: str | None = None) -> bool:
+        """Close a job this worker holds. Returns ``False`` if the lease was lost."""
+        if outcome not in self.TERMINAL_OUTCOMES:
+            raise ValueError(f"invalid job outcome {outcome!r}")
         with self.store.conn() as connection:
             row = connection.execute(
-                text("SELECT attempts, max_attempts FROM jobs WHERE id = :id"), {"id": job_id}
+                text(
+                    """UPDATE jobs SET status = :outcome, last_error = :note,
+                                      locked_by = NULL, updated_at = now()
+                       WHERE id = :id AND status = 'running' AND locked_by = :worker
+                       RETURNING id"""
+                ),
+                {
+                    "id": job_id,
+                    "outcome": outcome,
+                    "note": note[:4000] if note else None,
+                    "worker": self.worker_id,
+                },
+            ).first()
+        return row is not None
+
+    def renew(self, job_id: str) -> bool:
+        """Extend this worker's lease on a running job. ``False``: the lease is gone."""
+        with self.store.conn() as connection:
+            row = connection.execute(
+                text(
+                    """UPDATE jobs SET locked_at = now(), updated_at = now()
+                       WHERE id = :id AND status = 'running' AND locked_by = :worker
+                       RETURNING id"""
+                ),
+                {"id": job_id, "worker": self.worker_id},
+            ).first()
+        return row is not None
+
+    def fail(self, job_id: str, error: str, *, retry_delay_s: float = 30.0) -> str:
+        """Mark failed; retry with backoff if attempts remain. Returns final status.
+
+        ``lease_lost`` means another worker (or a reclaim) owns the job now and
+        nothing was written.
+        """
+        with self.store.conn() as connection:
+            row = connection.execute(
+                text(
+                    """SELECT attempts, max_attempts FROM jobs
+                       WHERE id = :id AND status = 'running' AND locked_by = :worker
+                       FOR UPDATE"""
+                ),
+                {"id": job_id, "worker": self.worker_id},
             ).first()
             if row is None:
-                return "missing"
+                exists = connection.execute(
+                    text("SELECT 1 FROM jobs WHERE id = :id"), {"id": job_id}
+                ).first()
+                return "lease_lost" if exists else "missing"
             attempts, max_attempts = row
             if attempts >= max_attempts:
                 connection.execute(
                     text(
-                        """UPDATE jobs SET status = 'failed', last_error = :error, updated_at = now()
+                        """UPDATE jobs SET status = 'failed', last_error = :error,
+                                          locked_by = NULL, updated_at = now()
                            WHERE id = :id"""
                     ),
                     {"id": job_id, "error": error[:4000]},
@@ -816,12 +953,18 @@ class JobQueue:
             )
             return "retrying"
 
-    def cancel(self, job_id: str) -> None:
+    def cancel(self, job_id: str) -> bool:
+        """Cancel a job that has not finished. A done or failed job is left alone."""
         with self.store.conn() as connection:
-            connection.execute(
-                text("UPDATE jobs SET status = 'cancelled', updated_at = now() WHERE id = :id"),
+            row = connection.execute(
+                text(
+                    """UPDATE jobs SET status = 'cancelled', locked_by = NULL, updated_at = now()
+                       WHERE id = :id AND status IN ('pending', 'running')
+                       RETURNING id"""
+                ),
                 {"id": job_id},
-            )
+            ).first()
+        return row is not None
 
     # -- worklist bulk verbs ----------------------------------------------
     def jobs_for_studies(

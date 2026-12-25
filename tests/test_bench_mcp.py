@@ -165,6 +165,7 @@ def test_missing_pack_study_never_falls_back_to_archive(service, monkeypatch):
 
 def test_private_nifti_invalid_series_uid_raises_study_missing(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
     from radion.bench.runtime import StudyMissing, load_task_target
     from radion.config import Settings
 
@@ -241,7 +242,35 @@ def test_a_toolset_can_be_enabled_and_announces_a_change(service):
     enabled = {row["name"] for row in flat if row.get("enabled")}
     assert "core" in enabled
     # Anatomy is off in this server, so enabling it must announce the change.
-    _call(server, "enable_toolset", {"name": "anatomy"})
+    import anyio
+
+    before = {t.name for t in anyio.run(server.list_tools)}
+    assert "anatomy" not in enabled
+    # Anatomy is declared but not built here: enabling it is refused, not faked.
+    payloads, error = _call(server, "enable_toolset", {"name": "anatomy"})
+    assert error, payloads
+    assert "nothing was enabled" in json.dumps(payloads)
+
+    # Issue #18: enabling a real toolset must add its tools, not only say so.
+    narrow = build_server(
+        service=open_service(service.settings.model_copy(update={"mcp_toolsets": "core"}))
+    )
+    before = {t.name for t in anyio.run(narrow.list_tools)}
+    hidden = [t for t in TOOLSETS["benchmark"] if t not in before]
+    assert hidden, "the benchmark toolset is off in a core-only server"
+    server = narrow
+    payloads, error = _call(server, "enable_toolset", {"name": "benchmark"})
+    assert not error, payloads
+    after = {t.name for t in anyio.run(server.list_tools)}
+    assert set(hidden) <= after
+
+
+def test_enabling_an_unknown_toolset_is_an_error_not_a_success(service):
+    from radion.mcp.server import build_server
+
+    server = build_server(service=service)
+    payloads, error = _call(server, "enable_toolset", {"name": "no-such-toolset"})
+    assert error
 
 
 # -- the four benchmark tools ---------------------------------------------

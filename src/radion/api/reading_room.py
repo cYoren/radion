@@ -406,6 +406,9 @@ def build_study_report_draft(
     active_run: BenchRun | None = None
     if run_id:
         active_run = ledger.get_run(run_id)
+        if active_run is not None and active_run.study_uid and active_run.study_uid != study_uid:
+            # Another study's read must never supply this study's findings.
+            raise ValueError(f"run {run_id} belongs to another study, not {study_uid}")
     elif runs:
         active_run = runs[0]
 

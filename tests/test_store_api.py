@@ -152,6 +152,74 @@ def test_queue_reclaims_stale_locks(queue, store):
     assert reclaimed["id"] == job_id
 
 
+def _stall(store, job_id):
+    from sqlalchemy import text
+
+    with store.conn() as connection:
+        connection.execute(
+            text("UPDATE jobs SET locked_at = now() - interval '2 hours' WHERE id = :id"),
+            {"id": job_id},
+        )
+
+
+def test_stale_worker_cannot_resurrect_a_done_job(queue, store):
+    """Issue #18: the worker that lost its lease must not overwrite newer state."""
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k5")
+    assert queue.claim()["id"] == job_id
+    _stall(store, job_id)
+    other = JobQueue(store, worker_id="second-worker")
+    assert other.claim(visibility_timeout_s=60)["id"] == job_id
+    assert other.complete(job_id) is True
+
+    # The first worker wakes up and reports: nothing it says may stick.
+    assert queue.complete(job_id) is False
+    assert queue.fail(job_id, "late crash", retry_delay_s=0) == "lease_lost"
+    assert queue.renew(job_id) is False
+    assert queue.stats() == {"done": 1}
+
+
+def test_stale_worker_cannot_fail_a_job_another_worker_holds(queue, store):
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k6")
+    queue.claim()
+    _stall(store, job_id)
+    other = JobQueue(store, worker_id="second-worker")
+    other.claim(visibility_timeout_s=60)
+    assert queue.fail(job_id, "stale", retry_delay_s=0) == "lease_lost"
+    assert queue.stats() == {"running": 1}
+    assert other.renew(job_id) is True
+
+
+def test_cancel_does_not_touch_a_finished_job(queue):
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k7")
+    queue.claim()
+    assert queue.complete(job_id, outcome="partial", note="STOW refused") is True
+    assert queue.cancel(job_id) is False
+    assert queue.stats() == {"partial": 1}
+
+
+def test_concurrent_enqueue_returns_already_queued_instead_of_raising(queue):
+    """Two threads racing the same key: one job, one None, no IntegrityError."""
+    import threading
+
+    results: list[object] = []
+    barrier = threading.Barrier(8)
+
+    def go():
+        barrier.wait()
+        try:
+            results.append(queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="race"))
+        except Exception as exc:  # noqa: BLE001 - the regression is that this raised
+            results.append(exc)
+
+    threads = [threading.Thread(target=go) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not [r for r in results if isinstance(r, Exception)]
+    assert len([r for r in results if r is not None]) == 1
+
+
 # ---------------------------------------------------------------------------
 # HTTP
 # ---------------------------------------------------------------------------

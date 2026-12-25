@@ -251,11 +251,17 @@ class HarnessSession:
             # benchmark's whole point is that it needs no infrastructure.
             target = pack_target
         else:
-            local_dir = self.settings.work_dir / "local_studies" / study_uid
-            if local_dir.is_dir():
-                from radion.dicom.ingest import DirectorySource
+            from radion.service import _contained_study_dir, _matching_directory
 
-                target = load_target(DirectorySource(local_dir), series_uid=series_uid)
+            # The uid comes from a tool call: it must not walk out of the
+            # studies folder, and the folder must hold the study it is named for.
+            local_dir = _contained_study_dir(self.settings.work_dir / "local_studies", study_uid)
+            if local_dir is not None:
+                try:
+                    source = _matching_directory(local_dir, study_uid)
+                except Exception as exc:  # noqa: BLE001 - ServiceError or an unreadable folder
+                    raise HarnessError(str(exc)) from exc
+                target = load_target(source, series_uid=series_uid)
             else:
                 target = load_target(
                     open_source("dicomweb", study_uid, self.settings), series_uid=series_uid
@@ -397,6 +403,11 @@ class HarnessSession:
         return self.remember_view(study_uid, view)
 
     # -- masks ------------------------------------------------------------
+    def own_mask(self, study_uid: str, artifact_id: str) -> None:
+        """Record that this session made ``artifact_id`` for ``study_uid``."""
+        if artifact_id:
+            self._masks[(study_uid, artifact_id.removeprefix("sha256:"))] = artifact_id
+
     def remember_mask(self, study_uid: str, mask_id: str, mask: Any) -> str:
         self._masks[(study_uid, mask_id)] = mask_id
         self._mask_arrays[(study_uid, mask_id)] = mask
@@ -407,6 +418,11 @@ class HarnessSession:
         if key in self._mask_arrays:
             return self._mask_arrays[key], mask_id
         artifact_id = mask_id if mask_id.startswith("sha256:") else f"sha256:{mask_id}"
+        if not self._mask_belongs_to(study_uid, artifact_id):
+            raise HarnessError(
+                f"unknown mask {mask_id!r} for this study; segment it first in this session "
+                "(a mask made for another study cannot be measured here)"
+            )
         try:
             array = self.artifacts.load_array(artifact_id)
         except Exception as exc:  # noqa: BLE001
@@ -417,6 +433,22 @@ class HarnessSession:
         self._mask_arrays[key] = array
         self._masks[key] = artifact_id
         return array, artifact_id
+
+    def _mask_belongs_to(self, study_uid: str, artifact_id: str) -> bool:
+        """Was this mask made in this session for this study, or by its analysis?"""
+        bare = artifact_id.removeprefix("sha256:")
+        for (owner, known), value in self._masks.items():
+            if owner == study_uid and bare in (known.removeprefix("sha256:"), str(value).removeprefix("sha256:")):
+                return True
+        try:
+            bundle = self.evidence(study_uid)
+        except Exception:  # noqa: BLE001 - no analysis means no analysis masks
+            return False
+        for observation in (bundle or {}).get("observations") or ():
+            mask = ((observation or {}).get("geometry") or {}).get("mask") or {}
+            if str(mask.get("artifact_id") or "").removeprefix("sha256:") == bare:
+                return True
+        return False
 
     def any_mask(
         self, study_uid: str, mask_id: str | None, observation_id: str | None
@@ -448,6 +480,15 @@ class HarnessSession:
         )
         digest = hashlib.sha256(payload.encode()).hexdigest()[:16]
         measurement_id = f"meas_{digest}"
+        # A measurement made on a mask carries the mask's artifact id; restoring
+        # the measurement (a resumed run) restores that ownership too.
+        artifact_id = (
+            measurement.get("artifact_id")
+            if isinstance(measurement, dict)
+            else getattr(measurement, "artifact_id", None)
+        )
+        if isinstance(artifact_id, str) and artifact_id:
+            self.own_mask(study_uid, artifact_id)
         self._measurements[measurement_id] = measurement
         self._measurement_study[measurement_id] = study_uid
         self._measurement_sources[measurement_id] = sources or frozenset({study_uid})

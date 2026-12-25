@@ -38,7 +38,7 @@ BULK_ACTIONS = ("analyse", "reanalyse", "retry", "cancel")
 MAX_BATCH = 500
 
 # Statuses that will not change again without a new action.
-TERMINAL_STATUSES = ("done", "failed", "cancelled", "superseded")
+TERMINAL_STATUSES = ("done", "partial", "failed", "cancelled", "superseded")
 # Statuses a study can be in that no job row will ever resolve.
 UNRESOLVED_NO_JOB = "no_job"
 UNKNOWN_STUDY = "unknown_study"
@@ -262,7 +262,7 @@ def queue_snapshot(
                 "job_id": job["id"],
                 "attempts": job["attempts"],
                 "max_attempts": job["max_attempts"],
-                "reason": job.get("last_error") if job["status"] == "failed" else None,
+                "reason": job.get("last_error") if job["status"] in ("failed", "partial") else None,
                 "updated_at": _iso(job.get("updated_at")),
             }
         counts[entry["status"]] = counts.get(entry["status"], 0) + 1

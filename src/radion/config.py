@@ -171,6 +171,13 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8811"
     audit_log_enabled: bool = True
     export_dicom: bool = True
+    # A study whose files could not all be read (corrupt or conflicting
+    # duplicate instances, series past the per-study cap) is refused for
+    # analysis. Set true to analyse what was read anyway; the dropped files and
+    # series are still listed in the report and the job ends "partial".
+    ingest_allow_partial: bool = False
+    # Name written as the verifying organization of a signed (FINAL) SR.
+    report_organization: str = "Radion reading room"
 
     @model_validator(mode="after")
     def _default_inbox_dir(self) -> Settings:
