@@ -142,7 +142,8 @@ def test_analyse_fifty_and_read_the_whole_batch_through_to_fifty_of_fifty(
 
     job_ids = [item["job_id"] for item in result["results"]]
     for job_id in job_ids[:45]:
-        queue.complete(job_id)
+        _hold(store, queue, job_id)
+        assert queue.complete(job_id)
     reason = "the source study is not reachable from this workstation"
     for job_id in job_ids[45:]:
         _fail(store, queue, job_id, reason)

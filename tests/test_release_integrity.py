@@ -38,8 +38,9 @@ pytestmark = pytest.mark.slow
 class FakeStore:
     """The Store methods analyse_and_persist and release_for touch."""
 
-    def __init__(self, report: dict | None = None) -> None:
+    def __init__(self, report: dict | None = None, reviews: list[dict] | None = None) -> None:
         self.report = report
+        self.reviews = list(reviews or [])
         self.runs: dict[str, dict] = {}
         self.audits: list[dict] = []
 
@@ -61,6 +62,9 @@ class FakeStore:
 
     def get_study_report(self, study_uid: str) -> dict | None:
         return self.report
+
+    def list_reviews(self, *, study_uid=None, run_id=None, limit=200) -> list[dict]:
+        return [r for r in self.reviews if run_id is None or r["run_id"] == run_id]
 
     def actions(self) -> dict[str, bool]:
         return {a["action"]: a["success"] for a in self.audits}
@@ -180,14 +184,76 @@ def test_release_for_binds_to_the_exact_bundle_and_digest(analysis_run):
         "version": 4,
     }
     settings = Settings()
-    release = release_for(FakeStore(signed), bundle, settings)
+    reviewed = _reviews(bundle)
+    release = release_for(FakeStore(signed, reviewed), bundle, settings)
     assert release is not None and release.reviewer == "Ana Lima" and release.version == 4
+    assert release.withheld_findings == frozenset()
 
     assert release_for(FakeStore({**signed, "status": "draft"}), bundle, settings) is None
     assert release_for(FakeStore({**signed, "signed_digest": "sha256:old"}), bundle, settings) is None
     assert release_for(FakeStore({**signed, "signed_bundle_id": "bnd_old"}), bundle, settings) is None
     assert release_for(FakeStore({**signed, "signed_by": " "}), bundle, settings) is None
     assert release_for(FakeStore(None), bundle, settings) is None
+
+
+def _reviews(bundle, action: str = "accept", overrides: dict | None = None) -> list[dict]:
+    from radion.domain.enums import Presence
+
+    overrides = overrides or {}
+    return [
+        {"run_id": "compiler", "finding_id": f.id, "action": overrides.get(f.id, action)}
+        for f in bundle.findings
+        if f.presence is Presence.PRESENT
+    ]
+
+
+def test_a_signed_report_does_not_release_findings_nobody_reviewed(analysis_run):
+    """#15: the SR carries the analysis's own findings, so each needs a review."""
+    from radion.service import release_for
+
+    bundle = analysis_run.bundle
+    signed = {
+        "status": "signed",
+        "signed_by": "Ana Lima",
+        "signed_bundle_id": bundle.bundle_id,
+        "signed_digest": bundle.evidence_digest,
+        "version": 2,
+    }
+    reviews = _reviews(bundle)
+    assert len(reviews) >= 2, "the phantom should have several present findings"
+    assert release_for(FakeStore(signed, []), bundle, Settings()) is None
+    assert release_for(FakeStore(signed, reviews[1:]), bundle, Settings()) is None
+
+
+def test_a_rejected_finding_is_left_out_of_the_final_sr(analysis_run, phantom_dir, tmp_path):
+    """#15: a FINAL SR must not release what the reviewer rejected."""
+    from radion.domain.enums import Presence
+    from radion.service import release_for
+
+    bundle = analysis_run.bundle
+    measured = [f for f in bundle.findings if f.presence is Presence.PRESENT and f.measurements]
+    assert len(measured) >= 2
+    rejected = measured[0]
+    signed = {
+        "status": "signed",
+        "signed_by": "Ana Lima",
+        "signed_bundle_id": bundle.bundle_id,
+        "signed_digest": bundle.evidence_digest,
+        "version": 2,
+    }
+    store = FakeStore(signed, _reviews(bundle, overrides={rejected.id: "reject"}))
+    release = release_for(store, bundle, Settings())
+    assert release is not None and release.withheld_findings == frozenset({rejected.id})
+
+    everything = _export(bundle, phantom_dir, analysis_run.artifacts_dir, tmp_path / "all", _signoff(bundle))
+    trimmed = _export(bundle, phantom_dir, analysis_run.artifacts_dir, tmp_path / "trim", release)
+    assert trimmed.final is True
+
+    def groups(path):
+        return len(dcmread(path).ContentSequence[-1].ContentSequence)
+
+    assert groups(trimmed.sr_path) == groups(everything.sr_path) - 1
+    assert trimmed.sr_instance_uid != everything.sr_instance_uid
 
 
 def test_automatic_analysis_never_puts_a_final_sr_in_the_archive(settings, phantom_dir, archive):
@@ -505,3 +571,178 @@ def test_dead_in_process_worker_is_reported(monkeypatch):
     assert worker.in_process_worker_state() == "stale"
     monkeypatch.setitem(worker._IN_PROCESS, "thread", Thread(False))
     assert worker.in_process_worker_state() == "dead"
+
+
+# ---------------------------------------------------------------------------
+# Items the first pass left without a direct test
+# ---------------------------------------------------------------------------
+
+
+def test_cli_exit_code_follows_the_outcome(capsys):
+    """#18: a run where no tool produced a result must not exit 0."""
+    from types import SimpleNamespace
+
+    from radion.cli import _print_outcome
+
+    assert _print_outcome(SimpleNamespace(outcome="done", problems=[])) == 0
+    assert capsys.readouterr().err == ""
+
+    partial = SimpleNamespace(outcome="partial", problems=["SEG/SR not stored in the archive"])
+    assert _print_outcome(partial) == 0
+    err = capsys.readouterr().err
+    assert "outcome: partial" in err and "SEG/SR not stored" in err
+
+    failed = SimpleNamespace(outcome="failed", problems=["no analysis tool produced a result"])
+    assert _print_outcome(failed) == 1
+    assert "no analysis tool produced a result" in capsys.readouterr().err
+
+
+def test_a_job_whose_source_holds_another_study_is_refused(phantom_dir, tmp_path):
+    """#17: the worker must not file one study's analysis under another uid."""
+    from radion.service import ServiceError, process_job
+
+    settings = Settings(artifacts_dir=tmp_path / "a", work_dir=tmp_path / "w", ingest_dir=phantom_dir)
+    job = {
+        "id": "job-1",
+        "study_uid": "1.2.826.0.1.4242",
+        "payload": {"source_kind": "directory", "source_value": str(phantom_dir)},
+    }
+    with pytest.raises(ServiceError, match="wrong identity"):
+        process_job(job, settings=settings, store=FakeStore())
+
+
+def _session(tmp_path, **kwargs):
+    from radion.mcp.session import HarnessSession
+
+    settings = Settings(
+        artifacts_dir=tmp_path / "artifacts", work_dir=tmp_path / "work", ingest_dir=tmp_path
+    )
+    return HarnessSession(
+        settings,
+        store=object(),
+        artifacts=ArtifactStore(settings.artifacts_dir),
+        data_class=lambda _uid: "public",
+        **kwargs,
+    )
+
+
+def test_session_study_paths_stay_inside_the_studies_folder(phantom_dir, tmp_path):
+    """#17: a uid from a tool call cannot walk out of local_studies."""
+    from radion.harness.target import HarnessError
+    from radion.service import _contained_study_dir
+
+    base = tmp_path / "work" / "local_studies"
+    base.mkdir(parents=True)
+    outside = tmp_path / "work" / "secret-study"
+    shutil.copytree(phantom_dir, outside)
+    assert _contained_study_dir(base, "../secret-study") is None
+    assert _contained_study_dir(base, str(outside)) is None
+    assert _contained_study_dir(base, ".") is None
+
+    # A folder named for one study that holds another is refused by the session.
+    shutil.copytree(phantom_dir, base / "1.2.826.0.1.7777")
+    with pytest.raises(HarnessError, match="holds study"):
+        _session(tmp_path).target("1.2.826.0.1.7777")
+
+
+def test_session_target_cache_follows_a_reupload(phantom_dir, tmp_path):
+    """#18: the cached images are dropped when the study folder changes."""
+    uid = DirectorySource(phantom_dir).study_uid
+    folder = tmp_path / "work" / "local_studies" / uid
+    shutil.copytree(phantom_dir, folder)
+    session = _session(tmp_path)
+    first = session.target(uid)
+    assert session.target(uid) is first
+
+    # Re-upload: one file rewritten. The next call must read the folder again.
+    victim = sorted(folder.glob("*.dcm"))[0]
+    victim.write_bytes(victim.read_bytes())
+    import os
+
+    os.utime(victim, ns=(victim.stat().st_atime_ns, victim.stat().st_mtime_ns + 1_000_000))
+    reloaded = session.target(uid)
+    assert reloaded is not first
+
+    session.forget(uid)
+    assert session.target(uid) is not reloaded
+
+
+def test_a_mask_made_for_another_study_is_refused(tmp_path):
+    """#18: a mask artifact binds to the study it was made for."""
+    import numpy as np
+
+    from radion.harness.target import HarnessError
+
+    session = _session(tmp_path, evidence_loader=lambda _uid: None)
+    ref = session.artifacts.save_array(np.zeros((2, 2, 2), dtype=bool), kind="mask")
+    session.own_mask("1.2.3.study-a", ref.artifact_id)
+
+    array, _ = session.mask_array("1.2.3.study-a", ref.artifact_id)
+    assert array.shape == (2, 2, 2)
+    with pytest.raises(HarnessError, match="another study"):
+        session.mask_array("1.2.3.study-b", ref.artifact_id)
+
+
+def test_the_worker_heartbeat_renews_the_job_lease():
+    """#18: a long analysis keeps its lease instead of being reclaimed and run twice."""
+    import threading
+    import time
+
+    import radion.worker as worker
+
+    renewed = threading.Event()
+    calls: list[int] = []
+
+    def renew():
+        calls.append(1)
+        if len(calls) >= 2:
+            renewed.set()
+        if len(calls) == 1:
+            raise ConnectionError("database blip")  # a missed renewal is retried
+
+    heartbeat = worker._Heartbeat(renew, interval_s=0.01)
+    heartbeat.start()
+    try:
+        assert renewed.wait(5)
+    finally:
+        heartbeat.stop()
+    time.sleep(0.05)
+    settled = len(calls)
+    time.sleep(0.05)
+    assert len(calls) == settled  # stopped means stopped
+
+
+def test_a_worker_stopped_on_request_is_not_reported_dead(monkeypatch):
+    """#18: /healthz reports a crashed worker, not one that was asked to stop."""
+    import radion.worker as worker
+
+    monkeypatch.setitem(worker._IN_PROCESS, "thread", None)
+    monkeypatch.setattr(worker, "run_worker", lambda **_: 0)
+    worker.start_background_worker(migrate=False).join(5)
+    assert worker.in_process_worker_state() is None
+
+    def crash(**_):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(worker, "run_worker", crash)
+    worker.start_background_worker(migrate=False).join(5)
+    assert worker.in_process_worker_state() == "dead"
+    monkeypatch.setattr(worker, "_STOP", False)
+
+
+def test_replacing_a_stale_stored_bundle_is_reported_but_not_a_failure(
+    settings, phantom_dir, archive
+):
+    """#17: the replacement is visible, and the fresh analysis still counts as complete."""
+    from radion.service import analyse_and_persist
+
+    store = FakeStore()
+    first = analyse_and_persist(DirectorySource(phantom_dir), settings=settings, store=store, stow=True)
+    assert first.stored == "inserted" and first.notes == []
+    store.runs[first.bundle_id]["evidence_digest"] = "sha256:an-older-result"
+
+    again = analyse_and_persist(DirectorySource(phantom_dir), settings=settings, store=store, stow=True)
+    assert again.stored == "replaced"
+    assert again.outcome == first.outcome
+    assert any("stored before with a different result" in n for n in again.notes)
+    assert store.runs[first.bundle_id]["evidence_digest"] == again.result.bundle.evidence_digest

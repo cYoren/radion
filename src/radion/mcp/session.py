@@ -105,6 +105,9 @@ class HarnessSession:
         self._pack_resolver = pack_resolver
         self._on_call = on_call
         self._targets: OrderedDict[str, HarnessTarget] = OrderedDict()
+        # Fingerprint of the folder a cached target was read from: a study
+        # re-uploaded into the same folder must not be served from the cache.
+        self._target_stamps: dict[str, tuple] = {}
         self._evidence: dict[str, dict] = {}
         self._evidence_bundle: dict[str, str | None] = {}
         self._views: dict[tuple[str, str], ViewDescriptor] = {}
@@ -230,8 +233,13 @@ class HarnessSession:
     def target(self, study_uid: str, *, series_uid: str | None = None) -> HarnessTarget:
         cache_key = f"{study_uid}::{series_uid}" if series_uid else study_uid
         if cache_key in self._targets:
-            self._targets.move_to_end(cache_key)
-            return self._targets[cache_key]
+            stamp = self._target_stamps.get(cache_key)
+            if stamp is None or _folder_stamp(stamp[0]) == stamp:
+                self._targets.move_to_end(cache_key)
+                return self._targets[cache_key]
+            # The folder changed under the cache (a re-upload): read it again.
+            self._targets.pop(cache_key, None)
+            self._target_stamps.pop(cache_key, None)
         if self._target_loader is not None:
             loaded = self._target_loader(study_uid)
             if series_uid is None or loaded.series.series_uid == series_uid:
@@ -262,14 +270,24 @@ class HarnessSession:
                 except Exception as exc:  # noqa: BLE001 - ServiceError or an unreadable folder
                     raise HarnessError(str(exc)) from exc
                 target = load_target(source, series_uid=series_uid)
+                self._target_stamps[cache_key] = _folder_stamp(local_dir)
             else:
                 target = load_target(
                     open_source("dicomweb", study_uid, self.settings), series_uid=series_uid
                 )
         self._targets[cache_key] = target
         while len(self._targets) > MAX_CACHED_STUDIES:
-            self._targets.popitem(last=False)
+            evicted, _ = self._targets.popitem(last=False)
+            self._target_stamps.pop(evicted, None)
         return target
+
+    def forget(self, study_uid: str) -> None:
+        """Drop the cached images and evidence for a study that changed."""
+        for key in [k for k in self._targets if k == study_uid or k.startswith(f"{study_uid}::")]:
+            self._targets.pop(key, None)
+            self._target_stamps.pop(key, None)
+        self._evidence.pop(study_uid, None)
+        self._evidence_bundle.pop(study_uid, None)
 
     def is_pack_study(self, study_uid: str) -> bool:
         if self._pack_resolver is None:
@@ -711,3 +729,16 @@ def _table_unit(payload: dict) -> str:
         "change": str(payload.get("unit") or ""),
         "calculation": str(payload.get("unit") or ""),
     }.get(str(kind), "")
+
+
+def _folder_stamp(folder: Path) -> tuple:
+    """What a study folder holds, cheaply: each file's name, size and mtime."""
+    entries: list[tuple[str, int, int]] = []
+    try:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                info = path.stat()
+                entries.append((str(path.relative_to(folder)), info.st_size, info.st_mtime_ns))
+    except OSError:
+        entries.append(("<unreadable>", 0, 0))
+    return (folder, tuple(entries))

@@ -398,6 +398,7 @@ def create_app() -> FastAPI:
             "exported_series": persisted.exported_series,
             "outcome": persisted.outcome,
             "problems": persisted.problems,
+            "notes": persisted.notes,
         }
 
     # -- runs -------------------------------------------------------------
@@ -719,17 +720,40 @@ def create_app() -> FastAPI:
         concept = payload.get("concept")
         point_mm = payload.get("point_mm")
 
+        # A review binds to one finding of one run of one study (issue #15): a
+        # review naming a run of another study, or a finding the run never
+        # made, would let a sign-off count findings that are not in the report.
         matched_finding: dict | None = None
         if run_id != "compiler":
             bench_run = state["ledger"].get_run(run_id)
-            if bench_run is not None:
-                matched_finding = next(
-                    (
-                        f
-                        for f in bench_run.findings
-                        if (f.get("finding_id") or f.get("id")) == finding_id
-                    ),
-                    None,
+            if bench_run is None:
+                raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}")
+            if bench_run.study_uid != study_uid:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"run {run_id!r} belongs to another study; review it there",
+                )
+            matched_finding = next(
+                (
+                    f
+                    for f in bench_run.findings
+                    if (f.get("finding_id") or f.get("id")) == finding_id
+                ),
+                None,
+            )
+            if matched_finding is None:
+                raise HTTPException(
+                    status_code=404, detail=f"run {run_id!r} has no finding {finding_id!r}"
+                )
+        else:
+            compiled = (state["store"].latest_run(study_uid) or {}).get("evidence") or {}
+            compiled_ids = {
+                f.get("id") for f in (compiled.get("findings") or ()) if isinstance(f, dict)
+            }
+            if finding_id not in compiled_ids:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"the study's latest analysis has no finding {finding_id!r}",
                 )
 
         if action == "accept" and matched_finding is not None:
@@ -904,6 +928,19 @@ def create_app() -> FastAPI:
                     status_code=409, detail="the study has no analysis result to sign"
                 )
             bundle = EvidenceBundle.model_validate(latest["evidence"])
+            from radion.service import compiled_review_state
+
+            unreviewed, _rejected = compiled_review_state(state["store"], bundle)
+            if unreviewed:
+                # The released SR carries the analysis's own findings, whichever
+                # run the report text was drafted from.
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{len(unreviewed)} finding(s) of the analysis are still pending "
+                        "review; accept, correct or reject each one before signing."
+                    ),
+                )
             signed_bundle_id = bundle.bundle_id
             signed_digest = bundle.evidence_digest
             if latest.get("evidence_digest") and latest["evidence_digest"] != signed_digest:
@@ -1582,14 +1619,24 @@ def create_app() -> FastAPI:
 
         # This page is the app's start screen, so a broken providers, protocols
         # or permissions file must degrade to an empty section, never a 500.
+        # It must also say that it is broken: an empty list reads as "nothing
+        # configured", which sends the reader to the wrong fix.
         try:
             providers = _do_providers()
-        except Exception:  # pragma: no cover - defensive for a first launch
-            providers = {"providers": [], "external_transmission": False}
+        except Exception as exc:  # noqa: BLE001 - the start page must still render
+            logger.warning("providers could not be read: %s", exc)
+            providers = {
+                "providers": [],
+                "external_transmission": False,
+                "error": f"The providers file could not be read ({type(exc).__name__}).",
+            }
+        protocols_error = ""
         try:
             protocols = _do_list_protocols()["protocols"]
-        except Exception:  # pragma: no cover - defensive for a first launch
+        except Exception as exc:  # noqa: BLE001 - the start page must still render
+            logger.warning("read protocols could not be listed: %s", exc)
             protocols = []
+            protocols_error = f"The read protocols could not be listed ({type(exc).__name__})."
         try:
             permissions = _do_permission_map()
         except Exception:  # pragma: no cover - defensive for a first launch
@@ -1647,6 +1694,7 @@ def create_app() -> FastAPI:
             "runs": runs,
             "providers": providers,
             "protocols": protocols,
+            "protocolsError": protocols_error,
             "permissions": {
                 "rows": perm_rows,
                 "errors": perm_errors,

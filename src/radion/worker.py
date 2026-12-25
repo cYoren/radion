@@ -112,6 +112,11 @@ def start_background_worker(worker_id: str = "in-process", *, migrate: bool = Tr
             run_worker(worker_id=worker_id, migrate=migrate)
         except Exception:  # noqa: BLE001 - a dead analyser must not kill the console
             logger.exception("in-process worker stopped on an error")
+            return
+        # Stopped on request: that is not a dead worker, so /healthz has
+        # nothing to report for it any more.
+        if _IN_PROCESS.get("thread") is threading.current_thread():
+            _IN_PROCESS["thread"] = None
 
     thread = threading.Thread(target=_run, name="in-process-worker", daemon=True)
     _beat()

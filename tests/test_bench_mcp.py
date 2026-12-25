@@ -9,6 +9,7 @@ only in a manual run.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -412,6 +413,32 @@ def test_a_run_records_every_call_in_order(service):
     assert calls[0].tool == "render_view"
     assert calls[1].args == {"p1": [0, 0, 0]}
     service.abandon("ledger", note="test teardown")
+
+
+def test_an_unexpected_tool_crash_is_recorded_in_the_trace(service, monkeypatch):
+    """Issue #18: a call that crashed is a step of the run, not a gap in it."""
+    from radion.mcp.server import build_server
+    from radion.mcp.tools import HarnessTools
+
+    def crash(self, *args, **kwargs):
+        raise ZeroDivisionError("bug in renderer")
+
+    monkeypatch.setattr(HarnessTools, "render_view", crash)
+    server = build_server(service=service)
+    task = next(
+        task for task in service.pack("phantom-chest-ct").tasks if task.skill == "locate"
+    )
+    opened = service.start_task(task.id, "mcp-crash", session_key="default", mode="no_hints")
+    try:
+        # The SDK may surface the crash as an error result or as an exception.
+        with contextlib.suppress(Exception):
+            _call(server, "render_view", {"study_uid": opened["study_uid"], "slice_index": 1})
+        calls = service.ledger.calls(opened["run_id"])
+        crashed = [call for call in calls if call.tool == "render_view"]
+        assert crashed, [call.tool for call in calls]
+        assert "ZeroDivisionError" in json.dumps(crashed[-1].result)
+    finally:
+        service.abandon("default", note="test teardown")
 
 
 def test_replay_of_a_recorded_run_compares_digests(service):

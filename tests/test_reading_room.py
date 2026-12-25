@@ -275,6 +275,10 @@ def test_reading_room_end_to_end_upload_run_sse_correct_and_report(rr_client, ph
     run_id = run_data["run_id"]
     assert run_data["status"] == "answered"
     assert run_data["fallback"]  # honestly records fallback when no LLM is configured
+    # Issue #18: the scripted answer is labelled as such, not as the model's.
+    assert "scripted policy" in (run_data["note"] or "")
+    if run_data.get("report"):
+        assert run_data["report"]["answered_by"] == "scripted_policy"
     assert len(run_data["findings"]) >= 1
 
     second_run = rr_client.post(
@@ -818,6 +822,15 @@ def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
     )
     assert analysed.status_code == 200, analysed.text
     url = f"/api/v1/studies/{study_uid}/report"
+    # The phantom is shared by every test in this module: start from no report
+    # and no earlier reviews, so the version and pending counts are this test's.
+    from sqlalchemy import text
+
+    from radion.storage.db import Store as _Store
+
+    with _Store(db_url).conn() as connection:
+        connection.execute(text("DELETE FROM study_reports WHERE study_uid = :u"), {"u": study_uid})
+        connection.execute(text("DELETE FROM finding_reviews WHERE study_uid = :u"), {"u": study_uid})
 
     # No named reviewer: no signature, and no silent "local-reviewer" default.
     assert rr_client.post(url, json={"sign": True}).status_code == 422
@@ -845,12 +858,50 @@ def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
 
     evidence = Store(db_url).latest_run(study_uid)["evidence"]
     findings = [f["id"] for f in evidence["findings"] if f.get("presence") == "present"]
+
+    # A review must name a finding this study's analysis (or run) really made.
+    invented = rr_client.post(
+        "/api/v1/findings/no-such-finding/review",
+        json={"run_id": "compiler", "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+    )
+    assert invented.status_code == 404
+    unknown_run = rr_client.post(
+        f"/api/v1/findings/{findings[0]}/review",
+        json={"run_id": "no-such-run", "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+    )
+    assert unknown_run.status_code == 404
+    from radion.bench.ledger import PostgresLedger, new_run_id
+    from radion.bench.models import BenchRun
+
+    foreign = PostgresLedger(Store(db_url)).create_run(
+        BenchRun(
+            run_id=new_run_id(),
+            study_uid="1.2.826.0.1.3680043.10.3397.999",
+            agent_label="scripted",
+            findings=({"finding_id": findings[0]},),
+        )
+    )
+    cross = rr_client.post(
+        f"/api/v1/findings/{findings[0]}/review",
+        json={"run_id": foreign.run_id, "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+    )
+    assert cross.status_code == 422 and "another study" in cross.text
     for finding_id in findings:
         reviewed = rr_client.post(
             f"/api/v1/findings/{finding_id}/review",
             json={"run_id": "compiler", "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
         )
         assert reviewed.status_code == 200, reviewed.text
+    # Earlier tests in this module may have left an agent run that the draft
+    # is written from: its findings need a review too.
+    draft_run = rr_client.get(url).json()["run_id"]
+    if draft_run:
+        for finding in PostgresLedger(Store(db_url)).get_run(draft_run).findings:
+            reviewed = rr_client.post(
+                f"/api/v1/findings/{finding.get('finding_id') or finding.get('id')}/review",
+                json={"run_id": draft_run, "study_uid": study_uid, "action": "accept", "reviewer": "Ana Silva"},
+            )
+            assert reviewed.status_code == 200, reviewed.text
     assert rr_client.get(url).json()["counts"]["pending"] == 0
 
     signed = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})

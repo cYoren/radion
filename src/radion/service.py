@@ -89,6 +89,8 @@ class PersistedAnalysis:
     problems: list[str] = field(default_factory=list)
     #: How the stored run relates to an existing one with the same bundle id.
     stored: str = "inserted"
+    #: Things a reader should know that did not make the analysis incomplete.
+    notes: list[str] = field(default_factory=list)
 
     @property
     def bundle_id(self) -> str:
@@ -135,6 +137,11 @@ def release_for(store: Store, bundle, settings: Settings | None = None) -> Relea
     reviewer = str(report.get("signed_by") or "").strip()
     if not reviewer:
         return None
+    pending, rejected = compiled_review_state(store, bundle)
+    if pending:
+        # The SR carries the analysis's own findings: each one must have been
+        # accepted, corrected or rejected before it can leave as FINAL.
+        return None
     organization = (settings or get_settings()).report_organization
     return ReleaseSignoff(
         reviewer=reviewer,
@@ -142,7 +149,27 @@ def release_for(store: Store, bundle, settings: Settings | None = None) -> Relea
         evidence_digest=bundle.evidence_digest,
         version=int(report.get("version") or 1),
         organization=organization,
+        withheld_findings=frozenset(rejected),
     )
+
+
+def compiled_review_state(store: Store, bundle) -> tuple[list[str], set[str]]:
+    """The analysis findings still pending review, and those a reviewer rejected.
+
+    Reviews of the evidence compiler's own findings are filed under run id
+    ``compiler``; the latest review of each finding counts.
+    """
+    from radion.domain.enums import Presence
+
+    present = [f.id for f in bundle.findings if f.presence is Presence.PRESENT]
+    if not present:
+        return [], set()
+    latest: dict[str, str] = {}
+    for review in store.list_reviews(study_uid=bundle.study.study_uid, run_id="compiler", limit=1000):
+        latest.setdefault(str(review.get("finding_id")), str(review.get("action")))
+    pending = [fid for fid in present if fid not in latest]
+    rejected = {fid for fid in present if latest.get(fid) == "reject"}
+    return pending, rejected
 
 
 def analyse_and_persist(
@@ -186,11 +213,15 @@ def analyse_and_persist(
         content_key=bundle.bundle_id,
         evidence_digest=bundle.evidence_digest,
     )
+    notes: list[str] = []
     if stored == "replaced":
-        problems.append(
+        # Not a failure of this analysis (it is complete and is what is stored
+        # now), but a reader must know an earlier result under this id is gone.
+        notes.append(
             f"bundle {bundle.bundle_id} was stored before with a different result; "
             "the stored copy was replaced and any sign-off on it no longer applies"
         )
+        logger.warning("%s", notes[-1])
     store.touch_study_analyzed(study_uid)
     store.audit(
         action="analyse",
@@ -202,6 +233,7 @@ def analyse_and_persist(
             "findings": len(bundle.findings),
             "outcome": outcome,
             "problems": problems,
+            "notes": notes,
             "stored": stored,
         },
         success=outcome != "failed",
@@ -288,6 +320,7 @@ def analyse_and_persist(
         outcome=outcome,
         problems=problems,
         stored=stored,
+        notes=notes,
     )
 
 

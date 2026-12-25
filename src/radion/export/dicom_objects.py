@@ -121,6 +121,8 @@ class ReleaseSignoff:
     evidence_digest: str
     version: int
     organization: str = "Radion reading room"
+    #: Findings the reviewer rejected: a signed SR must not release them.
+    withheld_findings: frozenset[str] = frozenset()
 
 
 def deterministic_uid(*parts: object) -> str:
@@ -259,8 +261,11 @@ def build_measurement_report(
     groups: list[MeasurementsAndQualitativeEvaluations] = []
     segs = list(seg_datasets)
 
+    withheld = release.withheld_findings if release is not None else frozenset()
     for finding in bundle.findings:
         if finding.presence is not Presence.PRESENT:
+            continue
+        if finding.id in withheld:
             continue
         measurements = [_sr_measurement(finding, m) for m in finding.measurements]
         if not measurements:
@@ -431,9 +436,29 @@ def export_evidence(
 
     # Group segmentation observations by the mask artifact they cite, because
     # one label volume becomes one SEG object with several segments.
+    signed = release is not None and release.bundle_id == bundle.bundle_id
+    # A signed release leaves out what the reviewer rejected, SEG included: an
+    # observation goes only if some finding that is still released cites it.
+    withheld_obs: set[str] = set()
+    if signed and release.withheld_findings:
+        kept_obs = {
+            obs_id
+            for finding in bundle.findings
+            if finding.id not in release.withheld_findings
+            for obs_id in finding.observation_ids
+        }
+        withheld_obs = {
+            obs_id
+            for finding in bundle.findings
+            if finding.id in release.withheld_findings
+            for obs_id in finding.observation_ids
+            if obs_id not in kept_obs
+        }
     by_artifact: dict[str, list[Observation]] = {}
     for observation in bundle.observations:
         if observation.kind is not ObservationKind.SEGMENTATION:
+            continue
+        if observation.id in withheld_obs:
             continue
         if observation.geometry is None or observation.geometry.mask is None:
             continue
@@ -508,9 +533,14 @@ def export_evidence(
             if not needed_uids and instance_uids:
                 needed_uids.append(instance_uids[0])
             evidence_images = [read_instance(primary.series_uid, uid) for uid in needed_uids]
-        signed = release is not None and release.bundle_id == bundle.bundle_id
         sr_state = (
-            ("final", release.reviewer, release.evidence_digest, release.version)
+            (
+                "final",
+                release.reviewer,
+                release.evidence_digest,
+                release.version,
+                *sorted(release.withheld_findings),
+            )
             if signed
             else ("preliminary", bundle.evidence_digest)
         )

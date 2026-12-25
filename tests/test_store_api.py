@@ -334,6 +334,9 @@ def test_agent_workspace_separates_research_and_scopes_approval(client, store):
     assert listed[running.run_id]["study_label"] == "Follow-up CT"
     assert listed[waiting.run_id]["needs_approval"] is True
     assert snapshot["selected"]["approval"]["interrupted"] is True
+    # Issue #18: the start screen shows the interrupted run's held approval,
+    # not a plain "Interrupted".
+    assert 'aria-label="Needs approval"' in client.get("/assistant").text
     assert [call["seq"] for call in snapshot["selected"]["calls"]] == [2]
     decision = {"run_id": waiting.run_id, "checkpoint_id": "approval-2", "approve": False}
     assert client.post(f"/ui/studies/{study_uids[1]}/permissions/decision", json=decision).status_code == 404
@@ -580,3 +583,169 @@ def test_console_password_with_non_ascii_characters_still_works(monkeypatch, db_
         bad = "Basic " + base64.b64encode(b"radion:wrong").decode()
         assert test_client.get("/", headers={"Authorization": bad}).status_code == 401
     reset_settings_cache()
+
+
+# ---------------------------------------------------------------------------
+# Release integrity (issues #15, #17, #18): storage and worker paths
+# ---------------------------------------------------------------------------
+
+
+def _run_row(bundle_id: str, digest: str | None, findings: int) -> dict:
+    return {
+        "bundle_id": bundle_id,
+        "study_uid": "1.2.826.0.1.3680043.10.3397.901",
+        "pipeline_version": "test",
+        "evidence": {"findings": [{"n": i} for i in range(findings)]},
+        "report": None,
+        "metrics": {},
+        "tool_ids": ["t"],
+        "content_key": bundle_id,
+        "evidence_digest": digest,
+    }
+
+
+def test_save_run_replaces_a_stale_bundle_instead_of_keeping_it(store):
+    """#17: same bundle id, new digest: what is stored is what was exported."""
+    bundle_id = "bundle-freshness-test"
+    with store.conn() as connection:
+        from sqlalchemy import text
+
+        connection.execute(text("DELETE FROM analysis_runs WHERE bundle_id = :id"), {"id": bundle_id})
+    assert store.save_run(**_run_row(bundle_id, "sha256:aaa", 1)) == "inserted"
+    assert store.save_run(**_run_row(bundle_id, "sha256:aaa", 1)) == "unchanged"
+    assert store.save_run(**_run_row(bundle_id, "sha256:bbb", 2)) == "replaced"
+    stored = store.get_run(bundle_id)
+    assert stored["evidence_digest"] == "sha256:bbb"
+    assert len(stored["evidence"]["findings"]) == 2
+
+
+def test_an_existing_study_reports_table_gains_the_review_columns(store):
+    """#15: a database from before the review gate migrates in place.
+
+    Rows that existed before keep their content, read as unsigned drafts at
+    version 1, and so never release a FINAL SR until someone signs them.
+    """
+    from sqlalchemy import text
+
+    uid = "1.2.826.0.1.3680043.10.3397.902"
+    new_columns = ("status", "version", "signed_by", "signed_at", "signed_bundle_id", "signed_digest")
+    with store.conn() as connection:
+        connection.execute(text("DELETE FROM study_reports WHERE study_uid = :uid"), {"uid": uid})
+        for column in new_columns:
+            connection.execute(text(f"ALTER TABLE study_reports DROP COLUMN IF EXISTS {column}"))
+        connection.execute(
+            text(
+                """INSERT INTO study_reports
+                       (study_uid, exam_type, language, sections, impression, links, reviewer)
+                   VALUES (:uid, 'ct', 'en', '[]', '["old"]', '{}', 'local-reviewer')"""
+            ),
+            {"uid": uid},
+        )
+    store.migrate()
+    row = store.get_study_report(uid)
+    assert row["impression"] == ["old"]
+    assert row["status"] == "draft"
+    assert row["version"] == 1
+    assert row["signed_by"] is None and row["signed_digest"] is None
+
+
+def _worker_env(monkeypatch, db_url, tmp_path):
+    monkeypatch.setenv("RADION_DATABASE_URL", db_url)
+    monkeypatch.setenv("RADION_WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.setenv("RADION_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("RADION_INBOX_WATCH_ENABLED", "false")
+    import radion.worker as worker
+
+    # An earlier test may have asked an in-process loop to stop (a module flag).
+    monkeypatch.setattr(worker, "_STOP", False)
+    reset_settings_cache()
+
+
+def _audits(store, action: str) -> list[dict]:
+    from sqlalchemy import text
+
+    with store.conn() as connection:
+        return [
+            dict(row)
+            for row in connection.execute(
+                text("SELECT * FROM audit_log WHERE action = :action"), {"action": action}
+            ).mappings()
+        ]
+
+
+def test_worker_closes_a_job_with_no_tool_result_as_failed(queue, store, monkeypatch, db_url, tmp_path):
+    """#18: "no tool produced a result" is a failed job, never "done"."""
+    from types import SimpleNamespace
+
+    import radion.worker as worker
+
+    _worker_env(monkeypatch, db_url, tmp_path)
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3.worker-failed", idempotency_key="wf")
+    monkeypatch.setattr(
+        worker,
+        "process_job",
+        lambda job, **_: SimpleNamespace(
+            outcome="failed", problems=["no analysis tool produced a result"], bundle_id="b"
+        ),
+    )
+    try:
+        assert worker.run_worker(once=True, migrate=False, worker_id="pytest-worker") == 1
+    finally:
+        reset_settings_cache()
+    assert queue.stats() == {"failed": 1}
+    with store.conn() as connection:
+        from sqlalchemy import text
+
+        note = connection.execute(
+            text("SELECT last_error FROM jobs WHERE id = :id"), {"id": job_id}
+        ).scalar()
+    assert "no analysis tool produced a result" in note
+    assert any(
+        a["detail"].get("job_id") == job_id and a["success"] is False
+        for a in _audits(store, "job_failed")
+    )
+
+
+def test_worker_that_lost_its_lease_keeps_the_newer_state(queue, store, monkeypatch, db_url, tmp_path):
+    """#18: a stalled worker's late "done" does not overwrite another worker's result."""
+    from types import SimpleNamespace
+
+    import radion.worker as worker
+
+    _worker_env(monkeypatch, db_url, tmp_path)
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3.worker-lease", idempotency_key="wl")
+
+    def slow_job(job, **_):
+        # While this worker "stalls", the job is reclaimed and finished elsewhere.
+        _stall(store, job["id"])
+        other = JobQueue(store, worker_id="second-worker")
+        assert other.claim(visibility_timeout_s=60)["id"] == job["id"]
+        assert other.complete(job["id"], outcome="partial", note="from the second worker")
+        return SimpleNamespace(outcome="done", problems=[], bundle_id="b")
+
+    monkeypatch.setattr(worker, "process_job", slow_job)
+    try:
+        assert worker.run_worker(once=True, migrate=False, worker_id="pytest-worker") == 0
+    finally:
+        reset_settings_cache()
+    assert queue.stats() == {"partial": 1}
+    assert any(
+        a["detail"].get("job_id") == job_id and a["detail"].get("would_have_been") == "done"
+        for a in _audits(store, "job_lease_lost")
+    )
+
+
+def test_the_start_screen_says_when_providers_or_protocols_cannot_be_read(client, monkeypatch):
+    """#18: a broken providers or protocols file is shown, not rendered as empty."""
+    import radion.agent.protocols as protocols
+    import radion.agent.providers as providers
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("bad yaml")
+
+    monkeypatch.setattr(providers, "load_catalog", broken)
+    monkeypatch.setattr(protocols, "list_protocols", broken)
+    home = client.get("/assistant")
+    assert home.status_code == 200
+    assert "The providers file could not be read (ValueError)." in home.text
+    assert "The read protocols could not be listed (ValueError)." in home.text
