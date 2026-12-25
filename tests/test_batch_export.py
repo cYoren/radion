@@ -596,11 +596,16 @@ def test_rejected_finding_is_left_out_and_unreviewed_is_marked(tmp_path: Path):
 
 def test_report_status_is_signed_only_for_the_signed_bundle():
     study_uid, _, _, studies, runs = _one_study_two_findings()
-    signed = {"status": "signed", "signed_bundle_id": f"bnd-{study_uid}"}
-    stale = {"status": "signed", "signed_bundle_id": "bnd-some-older-result"}
+    runs[study_uid]["evidence_digest"] = "sha256:read"
+    signed = {"status": "signed", "signed_bundle_id": f"bnd-{study_uid}", "signed_digest": "sha256:read"}
+    stale = {"status": "signed", "signed_bundle_id": "bnd-some-older-result", "signed_digest": "sha256:read"}
     rows = finding_records(collect_studies(ReviewedStore(studies, runs, [], signed), uids=[study_uid]))
     assert {r["report_status"] for r in rows} == {"signed"}
     rows = finding_records(collect_studies(ReviewedStore(studies, runs, [], stale), uids=[study_uid]))
+    assert {r["report_status"] for r in rows} == {"unsigned"}
+    # Same bundle id, but the stored result was replaced after signing.
+    replaced = {**signed, "signed_digest": "sha256:what-was-read-before"}
+    rows = finding_records(collect_studies(ReviewedStore(studies, runs, [], replaced), uids=[study_uid]))
     assert {r["report_status"] for r in rows} == {"unsigned"}
 
 

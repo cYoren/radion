@@ -123,6 +123,16 @@ class ReleaseSignoff:
     organization: str = "Radion reading room"
     #: Findings the reviewer rejected: a signed SR must not release them.
     withheld_findings: frozenset[str] = frozenset()
+    #: Findings the reviewer corrected. Their machine measurements are what
+    #: the reviewer said were wrong, so a VERIFIED SR must not carry them
+    #: either; the corrected values live in the signed report text, and the
+    #: SR is marked PARTIAL because it no longer holds every confirmed finding.
+    corrected_findings: frozenset[str] = frozenset()
+
+    @property
+    def left_out(self) -> frozenset[str]:
+        """Every finding whose machine result a signed SR must not release."""
+        return self.withheld_findings | self.corrected_findings
 
 
 def deterministic_uid(*parts: object) -> str:
@@ -261,7 +271,7 @@ def build_measurement_report(
     groups: list[MeasurementsAndQualitativeEvaluations] = []
     segs = list(seg_datasets)
 
-    withheld = release.withheld_findings if release is not None else frozenset()
+    withheld = release.left_out if release is not None else frozenset()
     for finding in bundle.findings:
         if finding.presence is not Presence.PRESENT:
             continue
@@ -336,6 +346,16 @@ def build_measurement_report(
     )
 
     signed = release is not None and release.bundle_id == bundle.bundle_id
+    # COMPLETE unless a finding the reviewer confirmed (with a correction) had
+    # to be left out: then the SR alone does not hold the whole result.
+    left_out_confirmed = bool(
+        signed
+        and any(
+            f.id in release.corrected_findings
+            for f in bundle.findings
+            if f.presence is Presence.PRESENT
+        )
+    )
     sr = Comprehensive3DSR(
         evidence=[*evidence_images, *segs],
         content=report,
@@ -344,7 +364,7 @@ def build_measurement_report(
         sop_instance_uid=sop_instance_uid or generate_uid(),
         instance_number=1,
         manufacturer="radion",
-        is_complete=True,
+        is_complete=not left_out_confirmed,
         is_final=signed,
         is_verified=signed,
         verifying_observer_name=_person_name(release.reviewer) if signed else None,
@@ -440,24 +460,29 @@ def export_evidence(
     # A signed release leaves out what the reviewer rejected, SEG included: an
     # observation goes only if some finding that is still released cites it.
     withheld_obs: set[str] = set()
-    if signed and release.withheld_findings:
+    if signed and release.left_out:
         kept_obs = {
             obs_id
             for finding in bundle.findings
-            if finding.id not in release.withheld_findings
+            if finding.id not in release.left_out
             for obs_id in finding.observation_ids
         }
         withheld_obs = {
             obs_id
             for finding in bundle.findings
-            if finding.id in release.withheld_findings
+            if finding.id in release.left_out
             for obs_id in finding.observation_ids
             if obs_id not in kept_obs
         }
+    # A SEG's series number is fixed by its place among all the bundle's
+    # segmentations, not by what this export happens to leave out, so one
+    # deterministic SOP instance UID never names two different objects.
+    series_numbers: dict[str, int] = {}
     by_artifact: dict[str, list[Observation]] = {}
     for observation in bundle.observations:
         if observation.kind is not ObservationKind.SEGMENTATION:
             continue
+        series_numbers[observation.id] = 9001 + len(series_numbers)
         if observation.id in withheld_obs:
             continue
         if observation.geometry is None or observation.geometry.mask is None:
@@ -467,7 +492,6 @@ def export_evidence(
     loaded_masks: dict[str, np.ndarray] = {}
     source_images: list[Dataset] | None = None
     seg_datasets: list[Dataset] = []
-    series_number = 9000
     written = 0
 
     for artifact_id, observations in by_artifact.items():
@@ -494,7 +518,7 @@ def export_evidence(
             mask = label_volume == mask_ref.segment_number
             if not mask.any():
                 continue
-            series_number += 1
+            series_number = series_numbers[observation.id]
             segmentation = build_segmentation(
                 source_images=source_images,
                 mask=mask,
@@ -507,10 +531,20 @@ def export_evidence(
                 series_number=series_number,
                 content_description=f"Radion AI {spec['label']}",
                 series_instance_uid=deterministic_uid(
-                    "seg-series", bundle.bundle_id, artifact_id, mask_ref.segment_number
+                    "seg-series",
+                    bundle.bundle_id,
+                    bundle.evidence_digest,
+                    artifact_id,
+                    mask_ref.segment_number,
+                    observation.id,
                 ),
                 sop_instance_uid=deterministic_uid(
-                    "seg-sop", bundle.bundle_id, artifact_id, mask_ref.segment_number
+                    "seg-sop",
+                    bundle.bundle_id,
+                    bundle.evidence_digest,
+                    artifact_id,
+                    mask_ref.segment_number,
+                    observation.id,
                 ),
             )
             path = out_dir / f"seg_{segmentation.SOPInstanceUID}.dcm"
@@ -540,6 +574,8 @@ def export_evidence(
                 release.evidence_digest,
                 release.version,
                 *sorted(release.withheld_findings),
+                "corrected",
+                *sorted(release.corrected_findings),
             )
             if signed
             else ("preliminary", bundle.evidence_digest)

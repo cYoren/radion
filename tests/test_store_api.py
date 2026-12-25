@@ -749,3 +749,40 @@ def test_the_start_screen_says_when_providers_or_protocols_cannot_be_read(client
     assert home.status_code == 200
     assert "The providers file could not be read (ValueError)." in home.text
     assert "The read protocols could not be listed (ValueError)." in home.text
+
+
+def test_a_lease_that_runs_out_on_the_last_attempt_fails_the_job(queue, store):
+    """A study that kills or hangs its worker every time is not re-run for ever."""
+    job_id = queue.enqueue(kind="analyse", study_uid="1.2.3", idempotency_key="k-last", max_attempts=1)
+    assert queue.claim()["id"] == job_id
+    _stall(store, job_id)
+    other = JobQueue(store, worker_id="second-worker")
+    assert other.claim(visibility_timeout_s=60) is None
+    assert queue.stats() == {"failed": 1}
+    from sqlalchemy import text
+
+    with store.conn() as connection:
+        note = connection.execute(
+            text("SELECT last_error FROM jobs WHERE id = :id"), {"id": job_id}
+        ).scalar()
+    assert "lease expired" in note
+
+
+def test_concurrent_migrations_do_not_collide(store):
+    """App, worker and desktop migrate at start, possibly at the same moment."""
+    import threading
+
+    errors: list[BaseException] = []
+
+    def run():
+        try:
+            store.migrate()
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert errors == []

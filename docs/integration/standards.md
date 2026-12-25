@@ -38,10 +38,16 @@ shape OHIF renders as measurements. Per measurement group:
 description starting `PRELIMINARY`, unless a named reviewer signed the study
 report against this exact result (bundle id and evidence digest, see
 `release_for` in `src/radion/service.py`). Only then is it `FINAL` and
-`VERIFIED`, with the reviewer as `VerifyingObserverName`. A draft report save
-never sends anything to the archive; signing does. SEG and SR SOP and series
-UIDs are derived from the bundle (and, for the SR, from its release state), so
-a retried job sends the same objects again instead of duplicates.
+`VERIFIED`, with the reviewer as `VerifyingObserverName`. A placeholder name
+("dr.local", "local-reviewer" and the like) cannot sign. A FINAL SR leaves out
+findings the reviewer rejected and findings the reviewer corrected (their
+machine measurement is what was corrected; the corrected value is in the
+signed report text); when a corrected finding is left out the SR is
+`CompletionFlag=PARTIAL`. A draft report save never sends anything to the
+archive; signing does. SEG and SR SOP and series UIDs are derived from the
+bundle and its evidence digest (and, for the SR, from its release state), and
+a SEG's series number from its place among the bundle's segmentations, so a
+retried job sends the same objects again instead of duplicates.
 
 There is no standard TID 1500 item for a probability; we do not invent one.
 Calibrated probabilities live in the JSON evidence bundle and the SEG

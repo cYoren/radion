@@ -148,6 +148,7 @@ class DirectorySource:
     def _scan(self) -> None:
         files = sorted(p for p in self.root.rglob("*") if p.is_file())
         studies: set[str] = set()
+        conflicted: set[tuple[str, str]] = set()
         for path in files:
             try:
                 ds = dcmread(path, stop_before_pixels=True, force=True)
@@ -178,11 +179,19 @@ class DirectorySource:
                         f"instance {sop_uid} appears twice with different content "
                         f"({previous.name}, {path.name}); neither copy can be trusted"
                     )
+                    conflicted.add((str(series_uid), str(sop_uid)))
                 # An identical copy is harmless: keep the first.
                 continue
             studies.add(str(study_uid))
             self._index[str(series_uid)][str(sop_uid)] = path
             self._headers[str(sop_uid)] = ds
+        # "Neither copy can be trusted" holds even when partial ingest is
+        # allowed: the instance is left out, not read from whichever came first.
+        for series_uid, sop_uid in conflicted:
+            self._index[series_uid].pop(sop_uid, None)
+            self._headers.pop(sop_uid, None)
+            if not self._index[series_uid]:
+                del self._index[series_uid]
         if not studies:
             raise IngestError(f"no DICOM instances found under {self.root}")
         if len(studies) > 1:

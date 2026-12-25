@@ -2245,6 +2245,10 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         // answers 409 instead of letting this tab overwrite their report.
         version: saved ? saved.version : 0,
         sign: !!sign,
+        // The analysis result this tab read: the server refuses to sign if a
+        // newer one has replaced it since.
+        bundle_id: (reportDraft && reportDraft.result) ? reportDraft.result.bundle_id : null,
+        evidence_digest: (reportDraft && reportDraft.result) ? reportDraft.result.evidence_digest : null,
       }),
     })
       .then(function(r){

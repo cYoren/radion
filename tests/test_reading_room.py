@@ -845,8 +845,17 @@ def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
     assert stale.status_code == 409
     assert stale.json()["detail"]["version"] == 1
 
+    # Signing names the analysis result the reviewer read, as the draft gives it.
+    read = rr_client.get(url).json()["result"]
+    assert read["bundle_id"] and read["evidence_digest"].startswith("sha256:")
+    unbound = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})
+    assert unbound.status_code == 422 and "result you read" in unbound.text
+    # The console's fallback name is nobody's signature.
+    placeholder = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "dr.local", **read})
+    assert placeholder.status_code == 422 and "placeholder" in placeholder.text
+
     # Findings still pending review: signing is refused, the draft is kept.
-    pending = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})
+    pending = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **read})
     assert pending.status_code == 409
     assert "pending review" in pending.text
 
@@ -904,7 +913,13 @@ def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
             assert reviewed.status_code == 200, reviewed.text
     assert rr_client.get(url).json()["counts"]["pending"] == 0
 
-    signed = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})
+    # A result other than the one the reviewer read (a re-analysis landed) is not signed.
+    stale_read = {**read, "evidence_digest": "sha256:an-older-result"}
+    moved = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **stale_read})
+    assert moved.status_code == 409
+    assert moved.json()["detail"]["code"] == "result_changed"
+
+    signed = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **read})
     assert signed.status_code == 200, signed.text
     body = signed.json()["report"]
     assert body["status"] == "signed"

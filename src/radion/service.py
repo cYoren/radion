@@ -134,10 +134,13 @@ def release_for(store: Store, bundle, settings: Settings | None = None) -> Relea
         return None
     if report.get("signed_digest") != bundle.evidence_digest:
         return None
+    from radion.storage.db import signing_name_problem
+
     reviewer = str(report.get("signed_by") or "").strip()
-    if not reviewer:
+    if signing_name_problem(reviewer):
+        # Empty, or a console placeholder such as "dr.local": nobody signed.
         return None
-    pending, rejected = compiled_review_state(store, bundle)
+    pending, rejected, corrected = compiled_review_state(store, bundle, split=True)
     if pending:
         # The SR carries the analysis's own findings: each one must have been
         # accepted, corrected or rejected before it can leave as FINAL.
@@ -150,26 +153,34 @@ def release_for(store: Store, bundle, settings: Settings | None = None) -> Relea
         version=int(report.get("version") or 1),
         organization=organization,
         withheld_findings=frozenset(rejected),
+        corrected_findings=frozenset(corrected),
     )
 
 
-def compiled_review_state(store: Store, bundle) -> tuple[list[str], set[str]]:
-    """The analysis findings still pending review, and those a reviewer rejected.
+def compiled_review_state(store: Store, bundle, *, split: bool = False):
+    """The analysis findings still pending review, and those not released as-is.
 
-    Reviews of the evidence compiler's own findings are filed under run id
-    ``compiler``; the latest review of each finding counts.
+    Returns ``(pending, withheld)``, where ``withheld`` holds the findings a
+    reviewer rejected or corrected (a corrected finding's machine measurement
+    is what the reviewer said was wrong). With ``split`` it returns
+    ``(pending, rejected, corrected)``. Reviews of the evidence compiler's own
+    findings are filed under run id ``compiler``; the latest review of each
+    finding counts.
     """
     from radion.domain.enums import Presence
 
     present = [f.id for f in bundle.findings if f.presence is Presence.PRESENT]
     if not present:
-        return [], set()
+        return ([], set(), set()) if split else ([], set())
     latest: dict[str, str] = {}
     for review in store.list_reviews(study_uid=bundle.study.study_uid, run_id="compiler", limit=1000):
         latest.setdefault(str(review.get("finding_id")), str(review.get("action")))
     pending = [fid for fid in present if fid not in latest]
     rejected = {fid for fid in present if latest.get(fid) == "reject"}
-    return pending, rejected
+    corrected = {fid for fid in present if latest.get(fid) == "correct"}
+    if split:
+        return pending, rejected, corrected
+    return pending, rejected | corrected
 
 
 def analyse_and_persist(

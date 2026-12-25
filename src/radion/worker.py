@@ -14,6 +14,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from radion.config import Settings, get_settings
@@ -106,10 +107,14 @@ def start_background_worker(worker_id: str = "in-process", *, migrate: bool = Tr
     """
     global _STOP
     _STOP = False
+    # Job leases are compare-and-set on the worker id, so two processes must
+    # never share one: a fixed "in-process" or "desktop" in two consoles on one
+    # database would let a stalled worker close a job the other now holds.
+    unique_worker_id = f"{worker_id}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
     def _run() -> None:
         try:
-            run_worker(worker_id=worker_id, migrate=migrate)
+            run_worker(worker_id=unique_worker_id, migrate=migrate)
         except Exception:  # noqa: BLE001 - a dead analyser must not kill the console
             logger.exception("in-process worker stopped on an error")
             return
@@ -175,7 +180,11 @@ def run_worker(
 
         logger.info("claimed job %s (%s) for study %s", job["id"], job["kind"], job["study_uid"])
         started = time.monotonic()
-        heartbeat = _Heartbeat(lambda job_id=job["id"]: queue.renew(job_id))
+        heartbeat = _Heartbeat(
+            lambda job_id=job["id"]: queue.renew(job_id),
+            max_runtime_s=getattr(settings, "job_max_runtime_s", None),
+            label=str(job["id"]),
+        )
         heartbeat.start()
         try:
             try:
@@ -230,15 +239,36 @@ def run_worker(
 class _Heartbeat:
     """Keeps the liveness beat and the job's lease fresh while one job runs."""
 
-    def __init__(self, renew=None, interval_s: float = 15.0) -> None:
+    def __init__(
+        self,
+        renew=None,
+        interval_s: float = 15.0,
+        *,
+        max_runtime_s: float | None = None,
+        label: str = "",
+    ) -> None:
         self._stop = threading.Event()
         self._interval = interval_s
         self._renew = renew
+        self._max_runtime_s = max_runtime_s
+        self._label = label
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        started = time.monotonic()
+
         def _run() -> None:
             while not self._stop.wait(self._interval):
+                if self._max_runtime_s is not None and time.monotonic() - started > self._max_runtime_s:
+                    # A job this long is hung, not slow. Stop vouching for it:
+                    # the lease runs out and the job is reclaimed (or failed on
+                    # its last attempt), and /healthz reports the worker stale.
+                    logger.warning(
+                        "job %s has run past %.0fs; no longer renewing its lease",
+                        self._label,
+                        self._max_runtime_s,
+                    )
+                    return
                 _beat()
                 if self._renew is not None:
                     # Extend the job's lease so a long analysis is not reclaimed

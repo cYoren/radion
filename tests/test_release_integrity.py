@@ -746,3 +746,144 @@ def test_replacing_a_stale_stored_bundle_is_reported_but_not_a_failure(
     assert again.outcome == first.outcome
     assert any("stored before with a different result" in n for n in again.notes)
     assert store.runs[first.bundle_id]["evidence_digest"] == again.result.bundle.evidence_digest
+
+
+# ---------------------------------------------------------------------------
+# Independent review fixes (PR #22)
+# ---------------------------------------------------------------------------
+
+
+def _signed_report(bundle, reviewer="Ana Lima") -> dict:
+    return {
+        "status": "signed",
+        "signed_by": reviewer,
+        "signed_bundle_id": bundle.bundle_id,
+        "signed_digest": bundle.evidence_digest,
+        "version": 2,
+    }
+
+
+def test_a_corrected_finding_does_not_leave_with_its_machine_measurement(
+    analysis_run, phantom_dir, tmp_path
+):
+    """A VERIFIED SR must not carry the value the reviewer corrected; it is PARTIAL."""
+    from radion.domain.enums import Presence
+    from radion.service import release_for
+
+    bundle = analysis_run.bundle
+    measured = [f for f in bundle.findings if f.presence is Presence.PRESENT and f.measurements]
+    corrected = measured[0]
+    store = FakeStore(_signed_report(bundle), _reviews(bundle, overrides={corrected.id: "correct"}))
+    release = release_for(store, bundle, Settings())
+    assert release is not None
+    assert release.corrected_findings == frozenset({corrected.id})
+    assert release.withheld_findings == frozenset()
+
+    everything = _export(bundle, phantom_dir, analysis_run.artifacts_dir, tmp_path / "all", _signoff(bundle))
+    trimmed = _export(bundle, phantom_dir, analysis_run.artifacts_dir, tmp_path / "trim", release)
+    full_sr, trimmed_sr = dcmread(everything.sr_path), dcmread(trimmed.sr_path)
+    assert trimmed.final is True
+    assert trimmed_sr.VerificationFlag == "VERIFIED"
+    assert full_sr.CompletionFlag == "COMPLETE"
+    assert trimmed_sr.CompletionFlag == "PARTIAL"
+    assert len(trimmed_sr.ContentSequence[-1].ContentSequence) == (
+        len(full_sr.ContentSequence[-1].ContentSequence) - 1
+    )
+    assert trimmed.sr_instance_uid != everything.sr_instance_uid
+
+
+@pytest.mark.parametrize("name", ["", "   ", "dr.local", "Local-Reviewer", "DR. LOCAL", "123", "--"])
+def test_a_placeholder_name_cannot_sign_or_verify(name, analysis_run):
+    """The consoles fill in "dr.local" when nobody typed a name; that is nobody."""
+    from radion.service import release_for
+    from radion.storage.db import signing_name_problem
+
+    assert signing_name_problem(name) is not None
+    bundle = analysis_run.bundle
+    store = FakeStore(_signed_report(bundle, reviewer=name), _reviews(bundle))
+    assert release_for(store, bundle, Settings()) is None
+
+
+def test_a_real_name_can_sign():
+    from radion.storage.db import signing_name_problem
+
+    assert signing_name_problem("Ana Lima") is None
+    assert signing_name_problem("dr.silva") is None
+
+
+def test_seg_identity_does_not_depend_on_what_was_withheld(analysis_run, phantom_dir, tmp_path):
+    """One deterministic SEG SOP instance UID must always name the same object."""
+    from radion.domain.enums import ObservationKind, Presence
+
+    bundle = analysis_run.bundle
+    seg_obs = {o.id for o in bundle.observations if o.kind is ObservationKind.SEGMENTATION}
+    present = [f for f in bundle.findings if f.presence is Presence.PRESENT]
+    # Withhold the first finding that cites a segmentation, so the SEGs after it shift.
+    target = next((f for f in present if set(f.observation_ids) & seg_obs), present[0])
+    release = ReleaseSignoff(
+        reviewer="Ana Lima",
+        bundle_id=bundle.bundle_id,
+        evidence_digest=bundle.evidence_digest,
+        version=2,
+        withheld_findings=frozenset({target.id}),
+    )
+    full = _export(bundle, phantom_dir, analysis_run.artifacts_dir, tmp_path / "a", _signoff(bundle))
+    part = _export(bundle, phantom_dir, analysis_run.artifacts_dir, tmp_path / "b", release)
+
+    def by_uid(result):
+        out = {}
+        for path in result.seg_paths:
+            ds = dcmread(path, stop_before_pixels=True)
+            out[str(ds.SOPInstanceUID)] = (int(ds.SeriesNumber), str(ds.SeriesInstanceUID))
+        return out
+
+    full_segs, part_segs = by_uid(full), by_uid(part)
+    assert part_segs, "the export should still hold some SEG"
+    for uid, identity in part_segs.items():
+        assert full_segs[uid] == identity
+    for uid in [*full_segs, *part_segs]:
+        assert len(uid) <= 64 and all(part.isdigit() for part in uid.split("."))
+
+
+def test_a_conflicting_duplicate_is_not_read_even_when_partial_is_allowed(phantom_copy):
+    files = sorted(p for p in phantom_copy.rglob("*") if p.is_file() and p.suffix == ".dcm")
+    ds = dcmread(files[0])
+    ds.PatientComments = "edited copy"
+    ds.save_as(phantom_copy / "zz-conflict.dcm")
+    source = DirectorySource(phantom_copy)
+    series_uid, sop_uid = str(ds.SeriesInstanceUID), str(ds.SOPInstanceUID)
+    assert sop_uid not in source._index.get(series_uid, {})
+    assert any("different content" in p for p in source.problems)
+
+
+def test_the_heartbeat_stops_vouching_for_a_hung_job():
+    """Past the runtime cap the lease is no longer renewed, so the job is reclaimed."""
+    import time
+
+    import radion.worker as worker
+
+    calls: list[int] = []
+    heartbeat = worker._Heartbeat(lambda: calls.append(1), interval_s=0.01, max_runtime_s=0.05)
+    heartbeat.start()
+    try:
+        time.sleep(0.3)
+        settled = len(calls)
+        time.sleep(0.1)
+        assert len(calls) == settled
+        assert settled < 10
+    finally:
+        heartbeat.stop()
+
+
+def test_background_workers_get_a_unique_lease_id(monkeypatch):
+    """Leases are compare-and-set on the worker id; two consoles must not share one."""
+    import radion.worker as worker
+
+    seen: list[str] = []
+    monkeypatch.setitem(worker._IN_PROCESS, "thread", None)
+    monkeypatch.setattr(worker, "run_worker", lambda **kw: seen.append(kw["worker_id"]) or 0)
+    worker.start_background_worker("desktop", migrate=False).join(5)
+    worker.start_background_worker("desktop", migrate=False).join(5)
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert all(s.startswith("desktop-") for s in seen)
+    monkeypatch.setattr(worker, "_STOP", False)

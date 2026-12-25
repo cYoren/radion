@@ -146,7 +146,8 @@ def collect_studies(
             if row is None:
                 missing.append(study_uid)
                 continue
-            studies.append(_study_export(row, _latest_evidence(store, study_uid), store))
+            run = store.latest_run(study_uid) or {}
+            studies.append(_study_export(row, run.get("evidence"), store, run.get("evidence_digest")))
         if missing:
             raise BatchExportError("unknown study uid(s): " + ", ".join(missing))
         return studies
@@ -160,17 +161,14 @@ def collect_studies(
         # A worklist row already names its latest run, so an unanalysed study
         # costs no second query.
         bundle_id = row.get("bundle_id")
-        evidence = (store.get_run(bundle_id) or {}).get("evidence") if bundle_id else None
-        studies.append(_study_export(row, evidence, store))
+        run = (store.get_run(bundle_id) or {}) if bundle_id else {}
+        studies.append(_study_export(row, run.get("evidence"), store, run.get("evidence_digest")))
     return studies
 
 
-def _latest_evidence(store: Any, study_uid: str) -> dict | None:
-    """The study's latest evidence, or None when it has never been analysed."""
-    return (store.latest_run(study_uid) or {}).get("evidence")
-
-
-def _study_export(row: dict, evidence: dict | None, store: Any = None) -> StudyExport:
+def _study_export(
+    row: dict, evidence: dict | None, store: Any = None, stored_digest: str | None = None
+) -> StudyExport:
     study_uid = str(row.get("study_uid") or "")
     return StudyExport(
         study_uid=study_uid,
@@ -179,7 +177,7 @@ def _study_export(row: dict, evidence: dict | None, store: Any = None) -> StudyE
         body_region=_text(row.get("body_region")),
         evidence=evidence,
         reviews=_reviews(store, study_uid),
-        report_status=_report_status(store, study_uid, evidence),
+        report_status=_report_status(store, study_uid, evidence, stored_digest),
     )
 
 
@@ -196,14 +194,26 @@ def _reviews(store: Any, study_uid: str) -> dict[str, dict]:
     return newest
 
 
-def _report_status(store: Any, study_uid: str, evidence: dict | None) -> str:
+def _report_status(
+    store: Any, study_uid: str, evidence: dict | None, stored_digest: str | None = None
+) -> str:
     get_report = getattr(store, "get_study_report", None)
     if get_report is None or not evidence:
         return "unsigned"
     report = get_report(study_uid) or {}
-    if report.get("status") == "signed" and report.get("signed_bundle_id") == evidence.get("bundle_id"):
-        return "signed"
-    return "unsigned"
+    if report.get("status") != "signed" or report.get("signed_bundle_id") != evidence.get("bundle_id"):
+        return "unsigned"
+    # Same bundle id is not enough: a re-analysis can replace the stored result
+    # under that id, and the signature covers only the digest that was read.
+    digest = stored_digest
+    if not digest:
+        from radion.domain.evidence import EvidenceBundle
+
+        try:
+            digest = EvidenceBundle.model_validate(evidence).evidence_digest
+        except Exception:  # noqa: BLE001 - an unreadable bundle cannot be shown as signed
+            return "unsigned"
+    return "signed" if digest and report.get("signed_digest") == digest else "unsigned"
 
 
 # ---------------------------------------------------------------------------

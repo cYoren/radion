@@ -901,7 +901,8 @@ def create_app() -> FastAPI:
         sections = payload.get("sections") or draft["sections"]
         impression = payload.get("impression") or [i["text"] for i in draft["impression"]]
         reviewer = str(payload.get("reviewer") or reviewer_header or "").strip()
-        sign = bool(payload.get("sign"))
+        # Only a JSON true signs: a string such as "false" must not.
+        sign = payload.get("sign") is True
         expected_version = payload.get("version")
         if expected_version is not None:
             try:
@@ -911,8 +912,21 @@ def create_app() -> FastAPI:
 
         signed_bundle_id = signed_digest = None
         if sign:
-            if not reviewer:
-                raise HTTPException(status_code=422, detail="signing needs a named reviewer")
+            from radion.storage.db import signing_name_problem
+
+            problem = signing_name_problem(reviewer)
+            if problem:
+                raise HTTPException(status_code=422, detail=problem)
+            read_bundle = str(payload.get("bundle_id") or "").strip()
+            read_digest = str(payload.get("evidence_digest") or "").strip()
+            if not read_bundle or not read_digest:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "signing needs the analysis result you read (bundle_id and "
+                        "evidence_digest, as the report draft gives them under 'result')"
+                    ),
+                )
             pending = int((draft.get("counts") or {}).get("pending") or 0)
             if pending:
                 raise HTTPException(
@@ -930,7 +944,7 @@ def create_app() -> FastAPI:
             bundle = EvidenceBundle.model_validate(latest["evidence"])
             from radion.service import compiled_review_state
 
-            unreviewed, _rejected = compiled_review_state(state["store"], bundle)
+            unreviewed, _withheld = compiled_review_state(state["store"], bundle)
             if unreviewed:
                 # The released SR carries the analysis's own findings, whichever
                 # run the report text was drafted from.
@@ -947,6 +961,20 @@ def create_app() -> FastAPI:
                 raise HTTPException(
                     status_code=409,
                     detail="the stored analysis does not match its recorded digest; re-run it first",
+                )
+            if (read_bundle, read_digest) != (signed_bundle_id, signed_digest):
+                # A re-analysis landed after the reviewer loaded the report: the
+                # signature would vouch for a result they never read.
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "result_changed",
+                        "message": (
+                            "the analysis changed since you read it; reload the report, "
+                            "check the new result and sign again"
+                        ),
+                        "result": {"bundle_id": signed_bundle_id, "evidence_digest": signed_digest},
+                    },
                 )
         try:
             saved = state["store"].save_study_report(

@@ -176,6 +176,11 @@ class Settings(BaseSettings):
     # analysis. Set true to analyse what was read anyway; the dropped files and
     # series are still listed in the report and the job ends "partial".
     ingest_allow_partial: bool = False
+    # A job's lease is renewed while it runs, so a slow analysis is not
+    # reclaimed. Past this many seconds the renewals stop: a job that hangs
+    # its worker is then reclaimed (and failed on its last attempt) instead
+    # of holding its study for ever.
+    job_max_runtime_s: float = 6 * 3600.0
     # Name written as the verifying organization of a signed (FINAL) SR.
     report_organization: str = "Radion reading room"
 

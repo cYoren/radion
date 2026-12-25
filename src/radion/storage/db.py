@@ -227,6 +227,49 @@ DDL = [
 ]
 
 
+#: Advisory lock id held while the schema is migrated ("radion" in ASCII).
+MIGRATE_LOCK_KEY = 0x7261_6469_6F6E
+
+#: Names a console fills in when nobody typed one. A signature is a named
+#: person's act, so none of these can sign a report or verify an SR.
+PLACEHOLDER_REVIEWERS = frozenset(
+    {
+        "local-reviewer",
+        "local reviewer",
+        "dr.local",
+        "dr. local",
+        "dr local",
+        "reviewer",
+        "local",
+        "unknown",
+        "anonymous",
+        "anon",
+        "user",
+        "admin",
+        "test",
+        "n/a",
+        "na",
+        "none",
+        "null",
+    }
+)
+
+
+def signing_name_problem(name: str | None) -> str | None:
+    """Why ``name`` cannot sign a report, or ``None`` if it can."""
+    cleaned = " ".join(str(name or "").split())
+    if not cleaned:
+        return "signing a report needs a named reviewer"
+    if cleaned.casefold() in PLACEHOLDER_REVIEWERS:
+        return (
+            f"{cleaned!r} is a placeholder, not a reviewer's name; type your own name in the "
+            "reviewer box before signing"
+        )
+    if not any(ch.isalpha() for ch in cleaned):
+        return f"{cleaned!r} is not a reviewer's name"
+    return None
+
+
 class ReportConflict(RuntimeError):
     """A report save was based on a version that is no longer current."""
 
@@ -245,6 +288,10 @@ class Store:
     # -- lifecycle --------------------------------------------------------
     def migrate(self) -> None:
         with self.conn() as connection:
+            # The app, the worker and the desktop shell all migrate at start and
+            # may start together: serialise them, so two CREATE ... IF NOT EXISTS
+            # on a fresh database cannot both pass the check and one fail.
+            connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATE_LOCK_KEY})
             for statement in DDL:
                 connection.execute(text(statement))
 
@@ -686,8 +733,9 @@ class Store:
         signature, because the signed text is no longer the stored text.
         """
         if sign:
-            if not (reviewer or "").strip():
-                raise ValueError("signing a report needs a named reviewer")
+            problem = signing_name_problem(reviewer)
+            if problem:
+                raise ValueError(problem)
             if not signed_bundle_id or not signed_digest:
                 raise ValueError("signing a report needs the exact result version that was read")
         with self.conn() as connection:
@@ -835,10 +883,17 @@ class JobQueue:
         strand a study, and reclaiming after a failed claim would never happen.
         """
         with self.store.conn() as connection:
+            # A lease that ran out on the job's last attempt fails the job: a
+            # study that kills or hangs its worker every time must not be
+            # reclaimed and re-run for ever.
             connection.execute(
                 text(
                     """UPDATE jobs
-                       SET status = 'pending', locked_by = NULL, available_at = now(), updated_at = now()
+                       SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
+                           last_error = CASE WHEN attempts >= max_attempts
+                               THEN 'lease expired on the last attempt: the worker died or hung'
+                               ELSE last_error END,
+                           locked_by = NULL, available_at = now(), updated_at = now()
                        WHERE status = 'running'
                          AND locked_at < now() - make_interval(secs => :timeout)"""
                 ),
