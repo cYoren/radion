@@ -20,8 +20,10 @@ import hashlib
 import io
 import json
 import math
+import re
 import shutil
 import struct
+import threading
 import uuid
 import zipfile
 from datetime import date
@@ -42,6 +44,33 @@ class UploadError(ValueError):
     """A rejected upload or NIfTI import, carrying the reason for the caller."""
 
 
+# A DICOM UID is digits and dots, at most 64 characters (PS3.5). Anything else
+# in StudyInstanceUID is not a study identity, and joining it into a filesystem
+# path would let an uploaded file choose where its bytes land, including an
+# absolute path or a parent directory that the replace step then deletes.
+_UID_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*\Z")
+
+
+def _validate_study_uid(study_uid: str) -> str:
+    if len(study_uid) > 64 or not _UID_RE.fullmatch(study_uid):
+        raise UploadError(
+            f"StudyInstanceUID {study_uid!r} is not a valid DICOM UID; "
+            "nothing was stored. Fix the UID in the source study and upload again."
+        )
+    return study_uid
+
+
+def _contained_dest(base: Path, study_uid: str) -> Path:
+    root = base.resolve()
+    dest = (root / _validate_study_uid(study_uid)).resolve()
+    if dest == root or not dest.is_relative_to(root):
+        raise UploadError(
+            f"StudyInstanceUID {study_uid!r} escapes the local study store; "
+            "nothing was stored. Fix the UID in the source study and upload again."
+        )
+    return dest
+
+
 _NIFTI_DTYPES: dict[int, str] = {
     2: "u1",
     4: "i2",
@@ -60,6 +89,18 @@ _MODALITY_SOP = {
     "DX": "1.2.840.10008.5.1.4.1.1.1.1",
     "PT": "1.2.840.10008.5.1.4.1.1.128",
 }
+
+
+# One lock per study uid: duplicate or concurrent uploads of the same study
+# must serialize the replace of local_studies/<uid>, or they rmtree and move
+# over each other and fail with OSError after partial registration.
+_STUDY_LOCKS: dict[str, threading.Lock] = {}
+_STUDY_LOCKS_GUARD = threading.Lock()
+
+
+def _study_lock(study_uid: str) -> threading.Lock:
+    with _STUDY_LOCKS_GUARD:
+        return _STUDY_LOCKS.setdefault(study_uid, threading.Lock())
 
 
 def ingest_uploaded_files(
@@ -111,68 +152,84 @@ def ingest_uploaded_files(
             )
 
         context = build_study_context(study)
-        study_uid = context.study_uid
-        dest = settings.work_dir / "local_studies" / study_uid
-        if dest.exists():
-            shutil.rmtree(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(staging), str(dest))
+        with _study_lock(context.study_uid):
+            study_uid = context.study_uid
+            dest = _contained_dest(settings.work_dir / "local_studies", study_uid)
+            if dest.exists():
+                shutil.rmtree(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staging), str(dest))
 
-        local_source = DirectorySource(dest)
-        store.upsert_study(
-            {
+            local_source = DirectorySource(dest)
+            store.upsert_study(
+                {
+                    "study_uid": study_uid,
+                    "study_date": context.meta.study_date,
+                    "description": context.meta.study_description or "Uploaded study",
+                    "modality": context.classification.modality.value,
+                    "body_region": context.classification.body_region.value,
+                    "primary_series_uid": context.classification.primary_series_uid,
+                    "classification": json.dumps(context.classification.model_dump(mode="json")),
+                    "series": json.dumps([s.model_dump(mode="json") for s in context.meta.series]),
+                    "data_class": "restricted",
+                    "from_dicom": True,
+                }
+            )
+            stowed, stow_error = _stow_source(local_source, study_uid, settings, store)
+            warnings = list(study.warnings)
+            if not stowed:
+                warnings.append(
+                    f"source images not stored in the archive: {stow_error}; "
+                    "the local copy is registered and analysis can proceed"
+                )
+            store.audit(
+                action="upload_study",
+                study_uid=study_uid,
+                detail={"files": len(files), "bytes": total, "data_class": "restricted"},
+            )
+            job_id = None
+            if analyse_async:
+                job_id = enqueue_analysis(
+                    store=store,
+                    study_uid=study_uid,
+                    kind="study",
+                    value=study_uid,
+                )
+            return {
                 "study_uid": study_uid,
-                "study_date": context.meta.study_date,
-                "description": context.meta.study_description or "Uploaded study",
                 "modality": context.classification.modality.value,
                 "body_region": context.classification.body_region.value,
-                "primary_series_uid": context.classification.primary_series_uid,
-                "classification": json.dumps(context.classification.model_dump(mode="json")),
-                "series": json.dumps([s.model_dump(mode="json") for s in context.meta.series]),
                 "data_class": "restricted",
                 "from_dicom": True,
+                "series_count": len(context.meta.series),
+                "warnings": warnings,
+                "queued_job_id": job_id,
             }
-        )
-        _stow_source(local_source, study_uid, settings, store)
-        store.audit(
-            action="upload_study",
-            study_uid=study_uid,
-            detail={"files": len(files), "bytes": total, "data_class": "restricted"},
-        )
-        job_id = None
-        if analyse_async:
-            job_id = enqueue_analysis(
-                store=store,
-                study_uid=study_uid,
-                kind="study",
-                value=study_uid,
-            )
-        return {
-            "study_uid": study_uid,
-            "modality": context.classification.modality.value,
-            "body_region": context.classification.body_region.value,
-            "data_class": "restricted",
-            "from_dicom": True,
-            "series_count": len(context.meta.series),
-            "warnings": study.warnings,
-            "queued_job_id": job_id,
-        }
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _extract_zip_safely(raw: bytes, dest: Path, *, limit_bytes: int) -> None:
+def _extract_zip_safely(
+    raw: bytes, dest: Path, *, limit_bytes: int, max_entries: int = 10_000
+) -> None:
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile as exc:
         raise UploadError(f"invalid zip archive: {exc}") from exc
 
     extracted = 0
+    entries = 0
     root = dest.resolve()
     for info in zf.infolist():
         if info.is_dir():
             continue
+        entries += 1
+        if entries > max_entries:
+            raise UploadError(
+                f"zip archive has more than {max_entries} entries; "
+                "split the study into smaller uploads and retry"
+            )
         extracted += info.file_size
         if extracted > limit_bytes:
             raise UploadError("uncompressed zip exceeds upload size limit")
@@ -185,13 +242,26 @@ def _extract_zip_safely(raw: bytes, dest: Path, *, limit_bytes: int) -> None:
         out_path.write_bytes(zf.read(info))
 
 
-def parse_nifti1(raw: bytes, *, filename: str = "volume.nii") -> tuple[np.ndarray, np.ndarray, float]:
+def parse_nifti1(
+    raw: bytes,
+    *,
+    filename: str = "volume.nii",
+    max_decompressed_bytes: int = 536_870_912,
+) -> tuple[np.ndarray, np.ndarray, float]:
     """Parse a NIfTI-1 volume, returning ``(array_zyx, affine_lps_4x4, unit_to_mm)``."""
     if filename.lower().endswith(".gz") or raw[:2] == b"\x1f\x8b":
         try:
-            raw = gzip.decompress(raw)
+            # Stream with a cap: gzip.decompress would happily expand a small
+            # upload into gigabytes before any size check could run.
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                raw = stream.read(max_decompressed_bytes + 1)
         except OSError as exc:
             raise UploadError(f"cannot decompress gzipped NIfTI: {exc}") from exc
+        if len(raw) > max_decompressed_bytes:
+            raise UploadError(
+                f"decompressed NIfTI exceeds the {max_decompressed_bytes} byte limit; "
+                "nothing was stored. Supply a smaller volume and retry."
+            )
 
     if len(raw) < 352:
         raise UploadError("file is too short to be a NIfTI-1 volume")
@@ -219,6 +289,12 @@ def parse_nifti1(raw: bytes, *, filename: str = "volume.nii") -> tuple[np.ndarra
         raise UploadError(f"NIfTI must be 3-D with positive dimensions, got dim={dims[:4]}")
     if ndim >= 4 and dims[4] > 1:
         raise UploadError(f"4-D NIfTI time series ({dims[4]} volumes) refused; supply one 3-D volume")
+    if ndim > 4 or any(dim > 1 for dim in dims[5:]) or (ndim == 3 and dims[4] > 1):
+        # Extra axes would be silently dropped, importing a different volume
+        # than the file declares. Refuse instead of guessing which slice wins.
+        raise UploadError(
+            f"NIfTI declares extra dimensions dim={dims}; supply one 3-D volume"
+        )
     nx, ny, nz = int(dims[1]), int(dims[2]), int(dims[3])
 
     datatype, _bitpix = struct.unpack(f"{endian}2h", raw[70:74])
@@ -307,6 +383,12 @@ def parse_nifti1(raw: bytes, *, filename: str = "volume.nii") -> tuple[np.ndarra
     if math.isfinite(scl_slope) and scl_slope != 0.0:
         arr_xyz = arr_xyz * float(scl_slope) + (float(scl_inter) if math.isfinite(scl_inter) else 0.0)
 
+    if not np.all(np.isfinite(arr_xyz)):
+        raise UploadError(
+            "NIfTI voxels contain NaN or infinite values; nothing was stored. "
+            "Fix the source volume and import again."
+        )
+
     # Transpose (i=x, j=y, k=z) -> (k, j, i) to match radion Volume convention.
     arr_kji = np.transpose(arr_xyz, (2, 1, 0)).copy()
     return arr_kji, affine_lps, unit_to_mm
@@ -338,7 +420,9 @@ def import_nifti_volume(
     if len(raw) > settings.upload_max_bytes:
         raise UploadError("NIfTI file exceeds upload size limit")
 
-    arr_kji, affine_lps, _ = parse_nifti1(raw, filename=filename)
+    arr_kji, affine_lps, _ = parse_nifti1(
+        raw, filename=filename, max_decompressed_bytes=settings.upload_max_bytes
+    )
     slices, rows, cols = arr_kji.shape
     if slices < 8:
         raise UploadError(

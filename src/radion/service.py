@@ -493,9 +493,12 @@ def _stow_source(
         store.audit(action="stow_source_failed", study_uid=study_uid, detail={"error": error}, success=False)
         return False, error
 
-    client = DicomwebClient(settings.dicomweb_url, headers=_dicom_headers(settings))
     stored = 0
+    client = None
     try:
+        # Construction can fail too (bad URL, bad proxy env): that is a STOW
+        # failure to report, not an exception escaping after registration.
+        client = DicomwebClient(settings.dicomweb_url, headers=_dicom_headers(settings))
         for series_uid in series_uids:
             uids = _primary_instance_uids(source, series_uid)
             batch = []
@@ -524,7 +527,8 @@ def _stow_source(
         )
         return False, error
     finally:
-        client.close()
+        if client is not None:
+            client.close()
     if stored:
         store.audit(action="stow_source", study_uid=study_uid, detail={"instances": stored})
     return True, None
@@ -1148,7 +1152,18 @@ def annotations_for(
         )
         images_digest = now_there.images_digest() if now_there is not None else "not read"
 
-    out_dir = output_dir if output_dir is not None else settings.work_dir / "annotations" / study_uid
+    if output_dir is None:
+        # study_uid can arrive from a URL path; never let it walk out of the
+        # annotations root, especially since the next step deletes out_dir.
+        annotations_root = (settings.work_dir / "annotations").resolve()
+        out_dir = (annotations_root / study_uid).resolve()
+        if out_dir == annotations_root or not out_dir.is_relative_to(annotations_root):
+            raise ServiceError(
+                f"study uid {study_uid!r} escapes the annotations directory; "
+                "nothing was exported"
+            )
+    else:
+        out_dir = output_dir
     if output_dir is None and out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
