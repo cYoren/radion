@@ -22,11 +22,30 @@ from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 DX_SOP_CLASS = "1.2.840.10008.5.1.4.1.1.1.1"
 
 
+# A chest radiograph is tens of megapixels at most. Refuse a header claiming
+# far more before decoding, so a tiny crafted file cannot expand into
+# gigabytes of pixels in memory.
+MAX_RASTER_PIXELS = 100_000_000
+
+
 def load_raster(path: Path) -> np.ndarray:
     """Read an image as a 2-D array, preserving 16-bit depth when present."""
     from PIL import Image
 
-    with Image.open(path) as image:
+    try:
+        opened = Image.open(path)
+    except Image.DecompressionBombError as exc:
+        raise ValueError(
+            f"{path}: image exceeds the {MAX_RASTER_PIXELS} pixel limit; "
+            "supply a smaller image and retry"
+        ) from exc
+    with opened as image:
+        width, height = image.size
+        if width <= 0 or height <= 0 or width * height > MAX_RASTER_PIXELS:
+            raise ValueError(
+                f"{path}: image is {width}x{height} pixels, over the "
+                f"{MAX_RASTER_PIXELS} pixel limit; supply a smaller image and retry"
+            )
         if image.mode in ("I;16", "I;16B", "I;16L", "I"):
             array = np.asarray(image).astype(np.uint16)
             return array
