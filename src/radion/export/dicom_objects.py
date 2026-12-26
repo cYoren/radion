@@ -369,6 +369,9 @@ def build_measurement_report(
         is_verified=signed,
         verifying_observer_name=_person_name(release.reviewer) if signed else None,
         verifying_organization=release.organization if signed else None,
+        # The reviewer's and the patient's names must read back as written
+        # ("João", "Łukasz"): without a declared character set only ASCII does.
+        specific_character_set="ISO_IR 192",
     )
     sr.SeriesDescription = (
         "Radion AI evidence (TID 1500)"
@@ -380,7 +383,8 @@ def build_measurement_report(
 
 def _person_name(name: str) -> str:
     """DICOM PN from a free-text reviewer name ("Ana Lima" -> "Lima^Ana")."""
-    name = " ".join(name.split())
+    # "\\" separates values and "=" name representations: neither can be in a name.
+    name = " ".join(name.replace("\\", " ").replace("=", " ").split())
     if "^" in name or " " not in name:
         return name[:64]
     first, _, last = name.rpartition(" ")

@@ -216,6 +216,9 @@ DDL = [
     # Result versioning: the bundle id names the computation, the digest names
     # what it produced. A sign-off binds to both (see save_study_report).
     "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS evidence_digest VARCHAR(80)",
+    # Which images the result was made from (digests of the volume and of whom it
+    # shows): they can be uploaded again under the same UIDs.
+    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS images JSONB",
     # Review gate: a report is a draft until a named reviewer signs one exact
     # result version; every save bumps the version so a stale tab conflicts.
     "ALTER TABLE study_reports ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'draft'",
@@ -287,6 +290,77 @@ def signing_name_problem(name: str | None) -> str | None:
     return None
 
 
+_UNCHECKED: Any = object()  # "the caller did not say", where None is an answer
+
+
+def _moment(value: Any) -> datetime | None:
+    """A timestamp as the store returns it (a datetime or its ISO text), in UTC.
+
+    In UTC because two datetimes with different zone objects never compare
+    equal inside the hour that a change from summer time repeats.
+    """
+    moment = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if moment is None:
+        return None
+    return moment.astimezone(UTC) if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def reviews_of_result(reviews: list[dict], run: dict | None) -> list[dict]:
+    """The reviews made on this stored result, not on one it took over from.
+
+    A finding keeps its id across re-analyses (it names the concept and the
+    place, not the measured value), so a review older than the stored result
+    was given to other numbers and must not vouch for these.
+    """
+    stored_at = _moment((run or {}).get("created_at"))
+    if stored_at is None:
+        return list(reviews)
+    return [r for r in reviews if (at := _moment(r.get("at"))) is None or at >= stored_at]
+
+
+def signoff_run_ids(report: dict | None) -> set[str]:
+    """Whose findings a report speaks for: the analysis's, and its agent run's."""
+    return {"compiler", str((report or {}).get("run_id") or "compiler")}
+
+
+def signature_problem(
+    report: dict, *, bundle_id: Any, evidence_digest: Any, stored_at: Any, reviews: list[dict]
+) -> str | None:
+    """Why a signed report no longer speaks for this stored result; None if it does.
+
+    The one rule for the DICOM release, the batch export and the page:
+
+    * ``placeholder``: no person's name is on it.
+    * ``result``: another result than the one that was signed, or this one was
+      replaced and stored again since.
+    * ``edited``: the row was saved after the signature, by an app version that
+      does not know the signature columns.
+    * ``reviewed``: a finding was reviewed after the signature, by anyone.
+
+    ``reviews`` are all reviews of the study, not only those of this result: a
+    review of a result that came in between voids the signature just the same.
+    """
+    if signing_name_problem(report.get("signed_by")):
+        return "placeholder"
+    if report.get("signed_bundle_id") != bundle_id or report.get("signed_digest") != evidence_digest:
+        return "result"
+    signed_at = _moment(report.get("signed_at"))
+    if signed_at is None:
+        return None
+    stored = _moment(stored_at)
+    if stored is not None and stored > signed_at:
+        return "result"
+    if _moment(report.get("updated_at")) not in (None, signed_at):
+        return "edited"
+    speaks_for = signoff_run_ids(report)
+    if any(
+        r.get("run_id") in speaks_for and (at := _moment(r.get("at"))) is not None and at > signed_at
+        for r in reviews
+    ):
+        return "reviewed"
+    return None
+
+
 class ReportConflict(RuntimeError):
     """A report save was based on a version that is no longer current."""
 
@@ -296,6 +370,44 @@ class ReportConflict(RuntimeError):
             "reload it before saving"
         )
         self.current_version = current_version
+
+
+class ReviewConflict(RuntimeError):
+    """A review or a signature was based on a result or reviews that have changed."""
+
+
+def _lock_study(connection: Any, study_uid: str) -> datetime:
+    """Lock this study's sign-off state for the transaction; return a new moment.
+
+    Whether a signature stands is decided by the order of results, reviews and
+    signatures, so those three writes take this lock and stamp what it returns:
+    a moment later than anything already stored for the study. A transaction's
+    own ``now()`` would not do: it is when the transaction began, which can be
+    before a signature it had to wait for, and the clock itself can be set back.
+
+    A migration locks the same tables in an order of its own, so it and these
+    writes keep out of each other's way: it holds this key exclusively.
+    """
+    connection.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": MIGRATE_LOCK_KEY})
+    connection.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('radion.signoff:' || :uid, 0))"),
+        {"uid": study_uid},
+    )
+    return connection.execute(
+        text(
+            """
+            SELECT GREATEST(
+                clock_timestamp(),
+                (SELECT max(at) FROM finding_reviews WHERE study_uid = :uid) + interval '1 microsecond',
+                (SELECT max(created_at) FROM analysis_runs WHERE study_uid = :uid)
+                    + interval '1 microsecond',
+                (SELECT GREATEST(updated_at, signed_at) FROM study_reports WHERE study_uid = :uid)
+                    + interval '1 microsecond'
+            )
+            """
+        ),
+        {"uid": study_uid},
+    ).scalar_one()
 
 
 class Store:
@@ -500,26 +612,47 @@ class Store:
         tool_ids: list[str],
         content_key: str,
         evidence_digest: str | None = None,
+        images: dict | None = None,
     ) -> str:
-        """Store a run; return ``inserted``, ``unchanged`` or ``replaced``.
+        """Store a run; return ``inserted``, ``unchanged``, ``replaced`` or ``restored``.
 
-        The same bundle id with the same digest is the same result and is left
-        alone. The same id with a *different* digest means the stored bundle is
+        The same bundle id with the same digest, from the same images, is the
+        same result and is left alone, unless another result of the study came
+        in between: then it is ``restored`` as the latest one. The same id with a *different* digest means the stored bundle is
         stale (a non-deterministic tool, or a key that did not capture an
         input): the new result replaces it, so what is stored is what was just
-        exported, and any sign-off on the old digest stops matching.
+        exported, and any sign-off on the old digest stops matching. The same
+        goes for other images (another patient under the same UIDs).
         """
         with self.conn() as connection:
-            row = connection.execute(
+            moment = _lock_study(connection, study_uid)
+            before = connection.execute(
+                text("SELECT evidence_digest, images FROM analysis_runs WHERE bundle_id = :id"),
+                {"id": bundle_id},
+            ).first()
+            latest = connection.execute(
+                text(
+                    """SELECT bundle_id FROM analysis_runs WHERE study_uid = :uid
+                       ORDER BY created_at DESC LIMIT 1"""
+                ),
+                {"uid": study_uid},
+            ).scalar_one_or_none()
+            same = before is not None and (
+                evidence_digest is None or before[0] == evidence_digest
+            ) and (images is None or before[1] == images)
+            if same and latest == bundle_id:
+                return "unchanged"
+            connection.execute(
                 text(
                     """
                     INSERT INTO analysis_runs
                         (bundle_id, study_uid, pipeline_version, evidence, report, metrics,
-                         tool_ids, content_key, evidence_digest)
+                         tool_ids, content_key, evidence_digest, created_at, images)
                     VALUES
                         (:bundle_id, :study_uid, :pipeline_version,
                          CAST(:evidence AS jsonb), CAST(:report AS jsonb), CAST(:metrics AS jsonb),
-                         CAST(:tool_ids AS jsonb), :content_key, :evidence_digest)
+                         CAST(:tool_ids AS jsonb), :content_key, :evidence_digest, :moment,
+                         CAST(:images AS jsonb))
                     ON CONFLICT (bundle_id) DO UPDATE SET
                         evidence = EXCLUDED.evidence,
                         report = EXCLUDED.report,
@@ -527,10 +660,8 @@ class Store:
                         tool_ids = EXCLUDED.tool_ids,
                         pipeline_version = EXCLUDED.pipeline_version,
                         evidence_digest = EXCLUDED.evidence_digest,
-                        created_at = now()
-                    WHERE EXCLUDED.evidence_digest IS NOT NULL
-                      AND analysis_runs.evidence_digest IS DISTINCT FROM EXCLUDED.evidence_digest
-                    RETURNING (xmax = 0) AS inserted
+                        images = EXCLUDED.images,
+                        created_at = EXCLUDED.created_at
                     """
                 ),
                 {
@@ -543,11 +674,13 @@ class Store:
                     "tool_ids": json.dumps(tool_ids),
                     "content_key": content_key,
                     "evidence_digest": evidence_digest,
+                    "moment": moment,
+                    "images": json.dumps(images) if images is not None else None,
                 },
-            ).first()
-        if row is None:
-            return "unchanged"
-        return "inserted" if row[0] else "replaced"
+            )
+        if before is None:
+            return "inserted"
+        return "restored" if same else "replaced"
 
     def get_run(self, bundle_id: str) -> dict | None:
         with self.conn() as connection:
@@ -671,12 +804,36 @@ class Store:
         concept: dict | None = None,
         point_mm: list[float] | tuple[float, ...] | None = None,
         note: str | None = None,
+        made_on: dict | None = None,
     ) -> dict:
+        """Store a review; the newest one of a finding replaces the one before.
+
+        ``made_on`` is the stored result (a run row) the review was checked
+        against. If another result has taken its place meanwhile,
+        :class:`ReviewConflict` is raised, or the review would count for numbers
+        the reviewer never saw.
+        """
         if action not in ("accept", "correct", "reject"):
             raise ValueError(f"invalid review action {action!r}")
         if not reviewer.strip():
             raise ValueError("reviewer is required")
         with self.conn() as connection:
+            moment = _lock_study(connection, study_uid)
+            if made_on is not None:
+                now_stored = connection.execute(
+                    text(
+                        """SELECT bundle_id, created_at FROM analysis_runs
+                           WHERE study_uid = :uid ORDER BY created_at DESC LIMIT 1"""
+                    ),
+                    {"uid": study_uid},
+                ).first()
+                if now_stored is None or (now_stored[0], _moment(now_stored[1])) != (
+                    made_on.get("bundle_id"),
+                    _moment(made_on.get("created_at")),
+                ):
+                    raise ReviewConflict(
+                        "the analysis changed since this page was loaded; reload it and review again"
+                    )
             row = connection.execute(
                 text(
                     """
@@ -684,7 +841,7 @@ class Store:
                         measurement_id, measurement, concept, point_mm, reviewer, note, at)
                     VALUES (:run_id, :study_uid, :finding_id, :action, :measurement_id,
                         CAST(:measurement AS jsonb), CAST(:concept AS jsonb),
-                        CAST(:point_mm AS jsonb), :reviewer, :note, now())
+                        CAST(:point_mm AS jsonb), :reviewer, :note, :moment)
                     ON CONFLICT (run_id, finding_id) DO UPDATE SET
                         action = EXCLUDED.action,
                         measurement_id = EXCLUDED.measurement_id,
@@ -693,7 +850,7 @@ class Store:
                         point_mm = COALESCE(EXCLUDED.point_mm, finding_reviews.point_mm),
                         reviewer = EXCLUDED.reviewer,
                         note = EXCLUDED.note,
-                        at = now()
+                        at = EXCLUDED.at
                     RETURNING *
                     """
                 ),
@@ -708,6 +865,7 @@ class Store:
                     "point_mm": json.dumps(list(point_mm)) if point_mm is not None else None,
                     "reviewer": reviewer.strip(),
                     "note": note,
+                    "moment": moment,
                 },
             ).mappings().first()
             if not row:
@@ -761,6 +919,8 @@ class Store:
         sign: bool = False,
         signed_bundle_id: str | None = None,
         signed_digest: str | None = None,
+        reviews_checked_to: Any = _UNCHECKED,
+        result_stored_at: Any = None,
     ) -> dict:
         """Save a report as a draft, or sign it.
 
@@ -770,6 +930,12 @@ class Store:
         Signing needs a named reviewer and the exact result (bundle id and
         evidence digest) the reviewer read; a draft save clears any earlier
         signature, because the signed text is no longer the stored text.
+
+        ``reviews_checked_to`` is the time of the study's newest review when the
+        caller began its checks (None if there was none), and
+        ``result_stored_at`` that of the result it checked. A newer review, or a
+        result that replaced the signed one meanwhile, raises
+        :class:`ReviewConflict`.
         """
         if sign:
             problem = signing_name_problem(reviewer)
@@ -778,6 +944,35 @@ class Store:
             if not signed_bundle_id or not signed_digest:
                 raise ValueError("signing a report needs the exact result version that was read")
         with self.conn() as connection:
+            moment = _lock_study(connection, study_uid)
+            if sign:
+                stored = connection.execute(
+                    text(
+                        """SELECT bundle_id, evidence_digest, created_at FROM analysis_runs
+                           WHERE study_uid = :uid ORDER BY created_at DESC LIMIT 1"""
+                    ),
+                    {"uid": study_uid},
+                ).first()
+                if (
+                    stored is None
+                    or stored[0] != signed_bundle_id
+                    or stored[1] not in (None, signed_digest)
+                    or (result_stored_at is not None and _moment(stored[2]) != _moment(result_stored_at))
+                ):
+                    raise ReviewConflict(
+                        "the analysis changed while the report was being signed; "
+                        "reload it, check the new result and sign again"
+                    )
+            if sign and reviews_checked_to is not _UNCHECKED:
+                newest = connection.execute(
+                    text("SELECT max(at) FROM finding_reviews WHERE study_uid = :uid"),
+                    {"uid": study_uid},
+                ).scalar_one()
+                if _moment(newest) != _moment(reviews_checked_to):
+                    raise ReviewConflict(
+                        "a finding was reviewed while the report was being signed; "
+                        "reload it, check the reviews and sign again"
+                    )
             current = connection.execute(
                 text("SELECT version FROM study_reports WHERE study_uid = :uid FOR UPDATE"),
                 {"uid": study_uid},
@@ -796,8 +991,8 @@ class Store:
                     VALUES
                         (:study_uid, :run_id, :exam_type, :language,
                          CAST(:sections AS jsonb), CAST(:impression AS jsonb),
-                         CAST(:links AS jsonb), :reviewer, now(), :status, 1,
-                         :signed_by, CASE WHEN :sign THEN now() END,
+                         CAST(:links AS jsonb), :reviewer, :moment, :status, 1,
+                         :signed_by, :signed_at,
                          :signed_bundle_id, :signed_digest)
                     ON CONFLICT (study_uid) DO UPDATE SET
                         run_id = EXCLUDED.run_id,
@@ -813,7 +1008,11 @@ class Store:
                         signed_at = EXCLUDED.signed_at,
                         signed_bundle_id = EXCLUDED.signed_bundle_id,
                         signed_digest = EXCLUDED.signed_digest,
-                        updated_at = now()
+                        updated_at = EXCLUDED.updated_at
+                    -- The row lock above cannot hold a row that does not exist
+                    -- yet: two first saves both get here, and one must lose.
+                    WHERE CAST(:expected AS integer) IS NULL
+                       OR study_reports.version = CAST(:expected AS integer)
                     RETURNING *
                     """
                 ),
@@ -827,14 +1026,21 @@ class Store:
                     "links": json.dumps(links or {}),
                     "reviewer": (reviewer or "").strip() or None,
                     "status": "signed" if sign else "draft",
-                    "sign": sign,
+                    "moment": moment,
+                    "signed_at": moment if sign else None,
                     "signed_by": (reviewer or "").strip() if sign else None,
                     "signed_bundle_id": signed_bundle_id if sign else None,
                     "signed_digest": signed_digest if sign else None,
+                    "expected": expected_version,
                 },
             ).mappings().first()
             if not row:
-                return {}
+                raise ReportConflict(
+                    connection.execute(
+                        text("SELECT version FROM study_reports WHERE study_uid = :uid"),
+                        {"uid": study_uid},
+                    ).scalar_one()
+                )
             out = dict(row)
             for key in ("updated_at", "signed_at"):
                 if hasattr(out.get(key), "isoformat"):

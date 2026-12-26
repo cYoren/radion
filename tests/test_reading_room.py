@@ -775,7 +775,7 @@ def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_
 
     empty = rr_client.get(f"/ui/studies/{study_uid}/state", headers=no_key)
     assert empty.status_code == 200
-    assert set(empty.json()) == {"study_uid", "bundle_id", "evidence_digest", "analyses"}
+    assert set(empty.json()) == {"study_uid", "bundle_id", "evidence_digest", "analyses", "report"}
     assert empty.json()["study_uid"] == study_uid
     # Another test may have analysed the shared phantom already: no bundle, no digest.
     assert (empty.json()["evidence_digest"] is None) == (empty.json()["bundle_id"] is None)
@@ -805,6 +805,12 @@ def test_study_state_reports_the_bundle_the_page_should_show(rr_client, phantom_
 # ---------------------------------------------------------------------------
 # Review gate (issue #15)
 # ---------------------------------------------------------------------------
+
+
+def _read(client, url: str) -> dict:
+    """What a signer sends back to say which report they read."""
+    draft = client.get(url).json()
+    return {**draft["result"], "read_token": draft["read_token"]}
 
 
 @pytest.mark.integration
@@ -856,7 +862,7 @@ def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
     assert stale.json()["detail"]["version"] == 1
 
     # Signing names the analysis result the reviewer read, as the draft gives it.
-    read = rr_client.get(url).json()["result"]
+    read = _read(rr_client, url)
     assert read["bundle_id"] and read["evidence_digest"].startswith("sha256:")
     unbound = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva"})
     assert unbound.status_code == 422 and "result you read" in unbound.text
@@ -923,6 +929,15 @@ def test_report_signing_is_gated_on_a_named_reviewer_and_complete_review(
             assert reviewed.status_code == 200, reviewed.text
     assert rr_client.get(url).json()["counts"]["pending"] == 0
 
+    # What was read before those reviews is not what would be signed now, and
+    # a client that does not say what it read cannot sign.
+    unseen = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **read})
+    assert unseen.status_code == 409 and "changed since you read it" in unseen.text
+    read = _read(rr_client, url)
+    untold = {**read, "read_token": None}
+    untold = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **untold})
+    assert untold.status_code == 422 and "read_token" in untold.text
+
     # A result other than the one the reviewer read (a re-analysis landed) is not signed.
     stale_read = {**read, "evidence_digest": "sha256:an-older-result"}
     moved = rr_client.post(url, json={"version": 1, "sign": True, "reviewer": "Ana Silva", **stale_read})
@@ -966,3 +981,290 @@ def test_a_run_from_another_study_cannot_feed_this_report():
         build_study_report_draft(
             store=Store(), ledger=Ledger(), study_uid="1.2.3", run_id="run-of-other-study"
         )
+
+
+def test_a_run_tied_to_no_study_cannot_feed_a_report():
+    """A benchmark run has no study uid: its findings belong to nobody's report."""
+    from types import SimpleNamespace
+
+    from radion.api.reading_room import build_study_report_draft
+
+    ledger = SimpleNamespace(
+        runs_for_study=lambda uid, limit=10: [],
+        get_run=lambda run_id: SimpleNamespace(run_id=run_id, study_uid=None, findings=()),
+    )
+    store = SimpleNamespace(get_study=lambda uid: {"study_uid": uid, "modality": "CT"})
+    with pytest.raises(ValueError, match="another study"):
+        build_study_report_draft(store=store, ledger=ledger, study_uid="1.2.3", run_id="bench-run")
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_an_agent_run_does_not_block_review_and_signature_of_the_analysis(rr_client, phantom_dir, db_url):
+    """The page reviews the analysis's findings beside the agent's, on the result it shows."""
+    from sqlalchemy import text
+
+    from radion.bench.ledger import PostgresLedger, new_run_id
+    from radion.bench.models import BenchRun
+    from radion.storage.db import Store
+
+    study_uid = DirectorySource(phantom_dir).study_uid
+    analysed = rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert analysed.status_code == 200, analysed.text
+    store = Store(db_url)
+    with store.conn() as connection:
+        for table in ("study_reports", "finding_reviews"):
+            connection.execute(text(f"DELETE FROM {table} WHERE study_uid = :u"), {"u": study_uid})
+    # The newest agent run proposed nothing: the draft is the analysis's own.
+    PostgresLedger(store).create_run(
+        BenchRun(run_id=new_run_id(), study_uid=study_uid, agent_label="scripted", findings=())
+    )
+    url = f"/api/v1/studies/{study_uid}/report"
+    read = _read(rr_client, url)
+    findings = [
+        f["id"] for f in store.latest_run(study_uid)["evidence"]["findings"] if f["presence"] == "present"
+    ]
+
+    def review(finding_id, digest):
+        return rr_client.post(
+            f"/ui/findings/{finding_id}/review",
+            json={
+                "run_id": "compiler", "study_uid": study_uid, "action": "accept",
+                "reviewer": "Ana Silva", "evidence_digest": digest,
+            },
+        )
+
+    # A click on a page that still shows an older result is not a review of this one.
+    assert review(findings[0], "sha256:an-older-result").status_code == 409
+    for finding_id in findings:
+        assert review(finding_id, read["evidence_digest"]).status_code == 200
+    counts = rr_client.get(url).json()["counts"]
+    assert (counts["accepted"], counts["pending"]) == (len(findings), 0)
+
+    # A new result under the same finding ids: the accepts do not carry over.
+    with store.conn() as connection:
+        connection.execute(
+            text("UPDATE analysis_runs SET created_at = clock_timestamp() WHERE bundle_id = :b"),
+            {"b": read["bundle_id"]},
+        )
+    assert rr_client.get(url).json()["counts"]["pending"] == len(findings)
+    refused = rr_client.post(url, json={"version": 0, "sign": True, "reviewer": "Ana Silva", **read})
+    assert refused.status_code == 409 and "pending review" in refused.text
+
+    for finding_id in findings:
+        assert review(finding_id, read["evidence_digest"]).status_code == 200
+    sign = {"version": 0, "sign": True, "reviewer": "Ana Silva", "impression": []}
+    # Ana rejects a finding and reads the report; someone accepts it elsewhere.
+    read = _read(rr_client, url)
+    assert review(findings[0], read["evidence_digest"]).status_code == 200
+    unseen = rr_client.post(url, json={**sign, **read})
+    assert unseen.status_code == 409 and "changed since you read it" in unseen.text
+    signed = rr_client.post(url, json={**sign, **_read(rr_client, url)})
+    assert signed.status_code == 200, signed.text
+    # An impression the reviewer cleared is not filled in again with the machine's text.
+    assert signed.json()["report"]["impression"] == []
+    assert rr_client.get(url).json()["reviewed_after_save"] is False
+    # Any later review: the draft says that the signature no longer stands.
+    assert review(findings[0], read["evidence_digest"]).status_code == 200
+    after = rr_client.get(url).json()
+    assert after["reviewed_after_save"] is True
+    assert (after["saved"]["status"], after["saved"]["signature_problem"]) == ("void", "reviewed")
+    # An open page hears of it, and stops naming the signer.
+    shown = rr_client.get(f"/ui/studies/{study_uid}/state").json()["report"]
+    assert (shown["version"], shown["status"]) == (1, "void")
+
+    # The page files the analysis's findings under the analysis, agent run or not.
+    page = rr_client.get(f"/studies/{study_uid}").text
+    assert 'return finding.from_analysis ? "compiler" : activeRun.run_id;' in page
+    assert "return agent.concat(analysisFindings());" in page
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_signature_covers_what_the_signer_saw_of_an_agent_run(rr_client, phantom_dir, db_url):
+    """The page shows an agent run's findings as report text: a review of one elsewhere changes it."""
+    from sqlalchemy import text
+
+    from radion.bench.ledger import PostgresLedger, new_run_id
+    from radion.bench.models import BenchRun
+    from radion.config import get_settings
+    from radion.service import annotations_for
+    from radion.storage.db import Store
+
+    study_uid = DirectorySource(phantom_dir).study_uid
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for path in sorted(phantom_dir.glob("*.dcm")):
+            archive.write(path, arcname=path.name)
+    uploaded = rr_client.post(
+        "/api/v1/studies/upload",
+        files=[("files", ("phantom.zip", buffer.getvalue(), "application/zip"))],
+        data={"analyse": "false"},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    analysed = rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert analysed.status_code == 200, analysed.text
+    store = Store(db_url)
+    with store.conn() as connection:
+        for table in ("study_reports", "finding_reviews"):
+            connection.execute(text(f"DELETE FROM {table} WHERE study_uid = :u"), {"u": study_uid})
+    embolism = {"finding_id": "af-embolism", "concept": {"display": "Pulmonary embolism"}, "text": "Embolism"}
+    run_id = new_run_id()
+    PostgresLedger(store).create_run(
+        BenchRun(run_id=run_id, study_uid=study_uid, agent_label="scripted", findings=(embolism,))
+    )
+    url = f"/api/v1/studies/{study_uid}/report"
+
+    def review(finding_id, action, run, reviewer="Ana Silva"):
+        answer = rr_client.post(
+            f"/ui/findings/{finding_id}/review",
+            json={"run_id": run, "study_uid": study_uid, "action": action, "reviewer": reviewer},
+        )
+        assert answer.status_code == 200, answer.text
+
+    try:
+        for finding in store.latest_run(study_uid)["evidence"]["findings"]:
+            if finding["presence"] == "present":
+                review(finding["id"], "accept", "compiler")
+        review("af-embolism", "reject", run_id)
+        read = _read(rr_client, url)
+        review("af-embolism", "accept", run_id, "Rui Costa")
+        sign = {"version": 0, "sign": True, "reviewer": "Ana Silva", "run_id": run_id, "impression": ["Normal"]}
+        assert rr_client.post(url, json={**sign, **read}).status_code == 409
+        signed = rr_client.post(url, json={**sign, **_read(rr_client, url)})
+        assert signed.status_code == 200, signed.text
+        assert annotations_for(study_uid, get_settings())["sr_state"] == "final"
+        # And after the signature, a review of the agent's finding voids it too.
+        review("af-embolism", "reject", run_id, "Rui Costa")
+        assert annotations_for(study_uid, get_settings())["sr_state"] == "preliminary"
+        assert rr_client.get(url).json()["saved"]["status"] == "void"
+    finally:
+        with store.conn() as connection:
+            for table in ("study_reports", "finding_reviews"):
+                connection.execute(text(f"DELETE FROM {table} WHERE study_uid = :u"), {"u": study_uid})
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_signature_does_not_cover_images_uploaded_again(rr_client, phantom_dir, db_url, monkeypatch):
+    """Same UIDs, other patient or other pixels, or a review while the files are written."""
+    import pydicom
+    from sqlalchemy import text
+
+    from radion import service
+    from radion.config import get_settings
+    from radion.storage.db import Store
+
+    study_uid = DirectorySource(phantom_dir).study_uid
+
+    def upload(change=None):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for path in sorted(phantom_dir.glob("*.dcm")):
+                dataset = pydicom.dcmread(path)
+                if change:
+                    change(dataset)
+                out = io.BytesIO()
+                dataset.save_as(out)
+                archive.writestr(path.name, out.getvalue())
+        answer = rr_client.post(
+            "/api/v1/studies/upload",
+            files=[("files", ("phantom.zip", buffer.getvalue(), "application/zip"))],
+            data={"analyse": "false"},
+        )
+        assert answer.status_code == 200, answer.text
+
+    upload()
+    analysed = rr_client.post(
+        f"/api/v1/studies/{study_uid}/analyse",
+        json={"source": "directory", "path": str(phantom_dir)},
+        params={"sync": True},
+    )
+    assert analysed.status_code == 200, analysed.text
+    store = Store(db_url)
+    with store.conn() as connection:
+        for table in ("study_reports", "finding_reviews", "bench_runs"):
+            if connection.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar_one():
+                connection.execute(text(f"DELETE FROM {table} WHERE study_uid = :u"), {"u": study_uid})
+    present = [f["id"] for f in store.latest_run(study_uid)["evidence"]["findings"] if f["presence"] == "present"]
+    for finding_id in present:
+        store.save_review(
+            run_id="compiler", study_uid=study_uid, finding_id=finding_id, action="accept", reviewer="Ana Silva"
+        )
+    url = f"/api/v1/studies/{study_uid}/report"
+
+    def other_patient(ds) -> None:
+        ds.PatientName = "Other^Person"
+
+    # Another patient's images arrive between reading the report and signing it.
+    read = _read(rr_client, url)
+    upload(other_patient)
+    refused = rr_client.post(url, json={"sign": True, "reviewer": "Ana Silva", **read})
+    assert refused.status_code == 409 and "another patient" in refused.text
+    upload()
+    signed = rr_client.post(url, json={"sign": True, "reviewer": "Ana Silva", **read})
+    assert signed.status_code == 200, signed.text
+    # The page may print her name over this text, and over no other.
+    assert rr_client.get(url).json()["is_saved_text"] is True
+    assert rr_client.get(url, params={"language": "pt"}).json()["is_saved_text"] is False
+
+    def export() -> dict:
+        return service.annotations_for(study_uid, get_settings())
+
+    assert export()["sr_state"] == "final"
+
+    upload(other_patient)
+    other = export()
+    assert other["sr_state"] == "preliminary" and "another patient" in other["note"]
+    # The FINAL object written before the patient was compared is gone.
+    assert len(list(Path(other["directory"]).glob("sr_*.dcm"))) == 1
+
+    def blank(ds) -> None:
+        ds.PixelData = b"\0" * len(ds.PixelData)
+
+    def wider(ds) -> None:
+        ds.PixelSpacing = [2 * float(v) for v in ds.PixelSpacing]
+
+    for change in (blank, wider):
+        upload(change)
+        assert "not the ones that were analysed" in export()["note"]
+
+    upload()
+    assert export()["sr_state"] == "final"
+    # Someone rejects a finding while the files are being written.
+    write = service.export_evidence
+
+    def slow(*args, **kwargs):
+        result = write(*args, **kwargs)
+        if kwargs["release"] is not None:
+            store.save_review(
+                run_id="compiler", study_uid=study_uid, finding_id=present[0], action="reject", reviewer="Rui Costa"
+            )
+        return result
+
+    monkeypatch.setattr(service, "export_evidence", slow)
+    voided = export()
+    assert voided["sr_state"] == "preliminary"
+    assert len(list(Path(voided["directory"]).glob("sr_*.dcm"))) == 1
+
+    # The same pixels analysed as another patient's: nobody has reviewed that.
+    monkeypatch.setattr(service, "export_evidence", write)
+    before = store.latest_run(study_uid)
+    upload(other_patient)
+    row = {k: before[k] for k in ("bundle_id", "study_uid", "pipeline_version", "evidence", "report", "metrics", "tool_ids", "content_key", "evidence_digest")}
+    assert store.save_run(**row, images=before["images"]) == "unchanged"
+    persisted = service.analyse_and_persist(
+        service._resolve_study_source(study_uid, get_settings()), settings=get_settings(), store=store
+    )
+    assert persisted.stored == "replaced"
+    assert rr_client.get(url).json()["counts"]["pending"] == len(present)
+    upload()
+    store.save_run(**row, images=before["images"])

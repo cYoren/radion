@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -406,8 +407,9 @@ def build_study_report_draft(
     active_run: BenchRun | None = None
     if run_id:
         active_run = ledger.get_run(run_id)
-        if active_run is not None and active_run.study_uid and active_run.study_uid != study_uid:
-            # Another study's read must never supply this study's findings.
+        if active_run is not None and active_run.study_uid != study_uid:
+            # Another study's read, or one tied to no study (a benchmark run),
+            # must never supply this study's findings.
             raise ValueError(f"run {run_id} belongs to another study, not {study_uid}")
     elif runs:
         active_run = runs[0]
@@ -425,14 +427,15 @@ def build_study_report_draft(
         if res.get("measurement_id"):
             meas_by_id[str(res["measurement_id"])] = res
 
-    reviews_list = store.list_reviews(study_uid=study_uid, run_id=active_run.run_id if active_run else None)
-    reviews_by_finding = {r["finding_id"]: r for r in reviews_list}
-
     candidate_findings: list[dict] = []
     if active_run and active_run.findings:
         candidate_findings = list(active_run.findings)
+        reviews_list = store.list_reviews(study_uid=study_uid, run_id=active_run.run_id)
     else:
+        # The analysis's own findings (also when an agent run found nothing):
+        # their reviews are filed under "compiler", whichever run is open.
         latest_analysis = store.latest_run(study_uid)
+        reviews_list = _reviews_of_latest_result(store, study_uid, latest_analysis)
         evidence = (latest_analysis or {}).get("evidence") or {}
         for f in evidence.get("findings") or ():
             if f.get("presence") == "present":
@@ -449,6 +452,7 @@ def build_study_report_draft(
                     }
                 )
 
+    reviews_by_finding = {r["finding_id"]: r for r in reviews_list}
     section_items: dict[str, list[dict]] = {s["id"]: [] for s in tpl["sections"]}
     impression_lines: list[dict] = []
     counts = {"accepted": 0, "corrected": 0, "rejected": 0, "pending": 0}
@@ -550,14 +554,31 @@ def build_study_report_draft(
         )
         impression_lines.append({"text": standing, "link": {"not_checked": True}})
 
-    saved = store.get_study_report(study_uid)
+    used_run_id = active_run.run_id if active_run else None
+    if active_run is None or not active_run.findings:
+        analysis_reviews = reviews_list
+        run_reviews = store.list_reviews(study_uid=study_uid, run_id=used_run_id) if used_run_id else []
+    else:
+        # The signature covers the analysis's findings too, whichever are drafted.
+        analysis_reviews = _reviews_of_latest_result(store, study_uid)
+        run_reviews = reviews_list
+    result = analysis_result_version(store, study_uid)
+    saved = report_as_it_stands(store, study_uid)
     return {
         "study_uid": study_uid,
-        "run_id": active_run.run_id if active_run else None,
+        "run_id": used_run_id,
         # The analysis result this draft was read against. Signing echoes it
         # back, so a re-analysis that lands while the reviewer reads cannot be
         # signed in their name (see the report save endpoint).
-        "result": analysis_result_version(store, study_uid),
+        "result": result,
+        # The reviews that this draft and its signature rest on, newest first.
+        "reviews": [*analysis_reviews, *run_reviews],
+        # Stands for everything above that the reader sees. Signing sends it
+        # back: if the text or a review is not what they read, it is refused.
+        "read_token": _read_token(
+            [used_run_id, chosen_exam, tpl.get("resolved", language), result, rendered_sections, counts],
+            [*analysis_reviews, *run_reviews],
+        ),
         "exam_type": chosen_exam,
         "language": tpl.get("resolved", language),
         "title": tpl["title"],
@@ -569,7 +590,87 @@ def build_study_report_draft(
         "sections": rendered_sections,
         "impression": impression_lines,
         "saved": saved,
+        # True if the sections above are the saved report's own. If not, the
+        # page must not show them under the name of whoever signed that one.
+        "is_saved_text": bool(saved)
+        and (saved.get("run_id"), saved.get("exam_type"), saved.get("language"))
+        == (used_run_id, chosen_exam, tpl.get("resolved", language))
+        and saved.get("sections") == json.loads(json.dumps(rendered_sections)),
+        # The saved text was written for an earlier analysis result.
+        "saved_before_result": _saved_before_result(store, study_uid, saved)
+        or (saved or {}).get("signature_problem") == "result",
+        # A finding was reviewed after the save: a signature no longer stands,
+        # and the saved text may still hold what was corrected or rejected.
+        "reviewed_after_save": _reviewed_after_save(store, study_uid, saved),
     }
+
+
+def _reviews_of_latest_result(store: Store, study_uid: str, latest: dict | None = None) -> list[dict]:
+    from radion.storage.db import reviews_of_result
+
+    rows = store.list_reviews(study_uid=study_uid, run_id="compiler", limit=1000)
+    return reviews_of_result(rows, latest or store.latest_run(study_uid))
+
+
+def _read_token(shown: list, reviews: list[dict]) -> str:
+    """A digest of a report draft as read: its text, its result and the reviews behind it."""
+    seen = sorted(
+        [str(r.get("run_id")), str(r.get("finding_id")), str(r.get("action")), str(r.get("at"))] for r in reviews
+    )
+    return "sha256:" + hashlib.sha256(
+        json.dumps([shown, seen], sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def report_as_it_stands(store: Store, study_uid: str) -> dict | None:
+    """The saved report, called ``signed`` only while its signature stands.
+
+    A signature that no longer does reads ``void``, with the reason under
+    ``signature_problem`` (see :func:`radion.storage.db.signature_problem`), so
+    nobody takes the name on it for a sign-off on what is stored now.
+    """
+    from radion.storage.db import signature_problem, signoff_run_ids
+
+    saved = store.get_study_report(study_uid)
+    if not saved or saved.get("status") != "signed":
+        return saved
+    reviews = [
+        r
+        for run_id in signoff_run_ids(saved)
+        for r in store.list_reviews(study_uid=study_uid, run_id=run_id, limit=1)
+    ]
+    result = analysis_result_version(store, study_uid) or {}
+    problem = signature_problem(
+        saved,
+        bundle_id=result.get("bundle_id"),
+        evidence_digest=result.get("evidence_digest"),
+        stored_at=(store.latest_run(study_uid) or {}).get("created_at"),
+        reviews=reviews,
+    )
+    return {**saved, "status": "void", "signature_problem": problem} if problem else saved
+
+
+def _saved_before_result(store: Store, study_uid: str, saved: dict | None) -> bool:
+    from radion.storage.db import _moment
+
+    saved_at = _moment((saved or {}).get("updated_at"))
+    latest_run = getattr(store, "latest_run", None)
+    stored_at = _moment(((latest_run(study_uid) if latest_run else None) or {}).get("created_at"))
+    return bool(saved_at and stored_at and saved_at < stored_at)
+
+
+def _reviewed_after_save(store: Store, study_uid: str, saved: dict | None) -> bool:
+    from radion.storage.db import _moment, signoff_run_ids
+
+    saved_at = _moment((saved or {}).get("updated_at"))
+    if saved_at is None:
+        return False
+    newest = [
+        r
+        for run_id in signoff_run_ids(saved)
+        for r in store.list_reviews(study_uid=study_uid, run_id=run_id, limit=1)
+    ]
+    return any((at := _moment(r.get("at"))) is not None and at > saved_at for r in newest)
 
 
 def analysis_result_version(store: Store, study_uid: str) -> dict | None:

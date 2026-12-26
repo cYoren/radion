@@ -24,6 +24,7 @@ import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import (
     Body,
@@ -701,6 +702,7 @@ def create_app() -> FastAPI:
 
     def _do_review_finding(finding_id: str, payload: dict, reviewer_header: str | None) -> dict:
         from radion.bench.site_pack import build_site_pack
+        from radion.storage.db import ReviewConflict
 
         action = str(payload.get("action") or "").strip().lower()
         if action not in ("accept", "correct", "reject"):
@@ -714,6 +716,8 @@ def create_app() -> FastAPI:
         reviewer = str(payload.get("reviewer") or reviewer_header or "").strip()
         if not reviewer:
             raise HTTPException(status_code=422, detail="named reviewer is required")
+        if len(reviewer) > 128:
+            raise HTTPException(status_code=422, detail="the reviewer's name is too long (128 characters)")
 
         measurement_id = payload.get("measurement_id")
         measurement = payload.get("measurement")
@@ -724,6 +728,7 @@ def create_app() -> FastAPI:
         # review naming a run of another study, or a finding the run never
         # made, would let a sign-off count findings that are not in the report.
         matched_finding: dict | None = None
+        made_on: dict | None = None
         if run_id != "compiler":
             bench_run = state["ledger"].get_run(run_id)
             if bench_run is None:
@@ -746,7 +751,19 @@ def create_app() -> FastAPI:
                     status_code=404, detail=f"run {run_id!r} has no finding {finding_id!r}"
                 )
         else:
-            compiled = (state["store"].latest_run(study_uid) or {}).get("evidence") or {}
+            from radion.api.reading_room import analysis_result_version
+
+            seen_digest = str(payload.get("evidence_digest") or "").strip()
+            made_on = state["store"].latest_run(study_uid)
+            current_result = (
+                analysis_result_version(SimpleNamespace(latest_run=lambda _uid: made_on), study_uid) or {}
+            )
+            if seen_digest and seen_digest != current_result.get("evidence_digest"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="the analysis changed since this page was loaded; reload it and review again",
+                )
+            compiled = (made_on or {}).get("evidence") or {}
             compiled_ids = {
                 f.get("id") for f in (compiled.get("findings") or ()) if isinstance(f, dict)
             }
@@ -844,18 +861,22 @@ def create_app() -> FastAPI:
                 detail="correct action requires a measurement_id made with the instruments",
             )
 
-        saved = state["store"].save_review(
-            run_id=run_id,
-            study_uid=study_uid,
-            finding_id=finding_id,
-            action=action,
-            reviewer=reviewer,
-            measurement_id=str(measurement_id) if measurement_id else None,
-            measurement=measurement,
-            concept=concept,
-            point_mm=point_mm,
-            note=payload.get("note"),
-        )
+        try:
+            saved = state["store"].save_review(
+                run_id=run_id,
+                study_uid=study_uid,
+                finding_id=finding_id,
+                action=action,
+                reviewer=reviewer,
+                measurement_id=str(measurement_id) if measurement_id else None,
+                measurement=measurement,
+                concept=concept,
+                point_mm=point_mm,
+                note=payload.get("note"),
+                made_on=made_on,
+            )
+        except ReviewConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         state["store"].audit(
             action=f"review.{action}",
             actor=reviewer,
@@ -882,11 +903,14 @@ def create_app() -> FastAPI:
         """
         from radion.api.reading_room import build_study_report_draft
         from radion.domain.evidence import EvidenceBundle
-        from radion.storage.db import ReportConflict
+        from radion.storage.db import ReportConflict, ReviewConflict
 
         exam_type = str(payload.get("exam_type") or "").strip() or None
         language = str(payload.get("language") or "en").strip()
         run_id = str(payload.get("run_id") or "").strip() or None
+        # Read before every check below: a review that lands after this one was
+        # not checked, and the store refuses to sign over it.
+        newest_review = state["store"].list_reviews(study_uid=study_uid, limit=1)
         try:
             draft = build_study_report_draft(
                 store=state["store"],
@@ -898,9 +922,19 @@ def create_app() -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        sections = payload.get("sections") or draft["sections"]
-        impression = payload.get("impression") or [i["text"] for i in draft["impression"]]
+        # What the reviewer sent is what is saved, also when they cleared it: the
+        # draft's machine text only fills in what was not sent at all.
+        sections = payload.get("sections")
+        if sections is None:
+            sections = draft["sections"]
+        impression = payload.get("impression")
+        if impression is None:
+            impression = [i["text"] for i in draft["impression"]]
+        if not isinstance(sections, list) or not isinstance(impression, list):
+            raise HTTPException(status_code=422, detail="sections and impression must be lists")
         reviewer = str(payload.get("reviewer") or reviewer_header or "").strip()
+        if len(reviewer) > 128:
+            raise HTTPException(status_code=422, detail="the reviewer's name is too long (128 characters)")
         # Only a JSON true signs: a string such as "false" must not.
         sign = payload.get("sign") is True
         expected_version = payload.get("version")
@@ -910,7 +944,7 @@ def create_app() -> FastAPI:
             except (TypeError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail="version must be a number") from exc
 
-        signed_bundle_id = signed_digest = None
+        signed_bundle_id = signed_digest = latest = None
         if sign:
             from radion.storage.db import signing_name_problem
 
@@ -926,6 +960,12 @@ def create_app() -> FastAPI:
                         "signing needs the analysis result you read (bundle_id and "
                         "evidence_digest, as the report draft gives them under 'result')"
                     ),
+                )
+            read_token = str(payload.get("read_token") or "").strip()
+            if not read_token:
+                raise HTTPException(
+                    status_code=422,
+                    detail="signing needs the read_token of the report draft you read; reload the page and sign again",
                 )
             pending = int((draft.get("counts") or {}).get("pending") or 0)
             if pending:
@@ -976,6 +1016,26 @@ def create_app() -> FastAPI:
                         "result": {"bundle_id": signed_bundle_id, "evidence_digest": signed_digest},
                     },
                 )
+            if read_token != draft["read_token"]:
+                # A finding was reviewed elsewhere, or an agent run came in: the
+                # text and reviews now stored are not the ones the signer read.
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "the report changed since you read it (a finding was reviewed "
+                        "elsewhere, or another run was opened); reload it, check it and sign again"
+                    ),
+                )
+            from radion.service import another_patient_now
+
+            if another_patient_now(study_uid, bundle, latest, settings()):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "the images of this study now show another patient or exam than the ones "
+                        "that were analysed; run the analysis again, check the result and sign it"
+                    ),
+                )
         try:
             saved = state["store"].save_study_report(
                 study_uid=study_uid,
@@ -990,7 +1050,11 @@ def create_app() -> FastAPI:
                 sign=sign,
                 signed_bundle_id=signed_bundle_id,
                 signed_digest=signed_digest,
+                reviews_checked_to=newest_review[0].get("at") if newest_review else None,
+                result_stored_at=(latest or {}).get("created_at"),
             )
+        except ReviewConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ReportConflict as exc:
             raise HTTPException(
                 status_code=409,
@@ -1521,9 +1585,10 @@ def create_app() -> FastAPI:
         """
         if state["store"].get_study(study_uid) is None:
             raise HTTPException(status_code=404, detail="unknown study")
-        from radion.api.reading_room import analysis_result_version
+        from radion.api.reading_room import analysis_result_version, report_as_it_stands
 
         latest = state["store"].latest_run(study_uid)
+        report = report_as_it_stands(state["store"], study_uid) or {}
         runs = state["store"].list_runs(study_uid, limit=50)
         result = analysis_result_version(state["store"], study_uid) or {}
         return {
@@ -1534,6 +1599,8 @@ def create_app() -> FastAPI:
             # signs) the result that is stored.
             "evidence_digest": result.get("evidence_digest"),
             "analyses": len(runs),
+            # So that an open page stops saying "signed" when that ends.
+            "report": {k: report.get(k) for k in ("version", "status", "signed_by", "signature_problem")},
         }
 
     @app.post("/ui/studies/{study_uid}/tools/{tool_name}", dependencies=console)
@@ -2070,6 +2137,7 @@ def create_app() -> FastAPI:
     @app.get("/studies/{study_uid}", response_class=HTMLResponse, dependencies=console)
     def study_page(request: Request, study_uid: str) -> HTMLResponse:
         from radion.api.reading_room import (
+            analysis_result_version,
             build_study_report_draft,
             default_exam_type,
             enrich_call_dict,
@@ -2094,12 +2162,15 @@ def create_app() -> FastAPI:
             if latest_agent_run
             else []
         )
-        reviews = [_jsonable(r) for r in state["store"].list_reviews(study_uid=study_uid)]
         report_draft = build_study_report_draft(
             store=state["store"],
             ledger=state["ledger"],
             study_uid=study_uid,
             run_id=latest_agent_run.run_id if latest_agent_run else None,
+        )
+        # Name the result whose findings this page prints, not one stored meanwhile.
+        report_draft["result"] = analysis_result_version(
+            SimpleNamespace(latest_run=lambda _uid: latest), study_uid
         )
         latest_checklist = None
         if latest_agent_run:
@@ -2140,7 +2211,7 @@ def create_app() -> FastAPI:
                 else None,
                 "latest_checklist": latest_checklist,
                 "initial_calls": initial_calls,
-                "reviews": reviews,
+                "reviews": [_jsonable(r) for r in report_draft["reviews"]],
                 "report_draft": _jsonable(report_draft),
                 "default_exam_type": default_exam_type(row),
                 "calculators": calc.list_calculators(),

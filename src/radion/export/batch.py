@@ -147,7 +147,7 @@ def collect_studies(
                 missing.append(study_uid)
                 continue
             run = store.latest_run(study_uid) or {}
-            studies.append(_study_export(row, run.get("evidence"), store, run.get("evidence_digest")))
+            studies.append(_study_export(row, run, store))
         if missing:
             raise BatchExportError("unknown study uid(s): " + ", ".join(missing))
         return studies
@@ -162,72 +162,79 @@ def collect_studies(
         # costs no second query.
         bundle_id = row.get("bundle_id")
         run = (store.get_run(bundle_id) or {}) if bundle_id else {}
-        studies.append(_study_export(row, run.get("evidence"), store, run.get("evidence_digest")))
+        studies.append(_study_export(row, run, store))
     return studies
 
 
-def _study_export(
-    row: dict, evidence: dict | None, store: Any = None, stored_digest: str | None = None
-) -> StudyExport:
+def _study_export(row: dict, run: dict, store: Any = None) -> StudyExport:
     study_uid = str(row.get("study_uid") or "")
+    evidence = run.get("evidence")
+    # The report before the reviews: a review and a new signature that both land
+    # in between must not lend that signature to the reviews exported here.
+    get_report = getattr(store, "get_study_report", None)
+    report = (get_report(study_uid) if get_report is not None and study_uid else None) or {}
+    all_reviews = _reviews(store, study_uid)
+    from radion.storage.db import reviews_of_result
+
+    reviews: dict[str, dict] = {}
+    # A review of an earlier result under the same finding id is not a review of this one.
+    for review in reviews_of_result(all_reviews, run):  # newest first
+        finding_id = str(review.get("finding_id") or "")
+        if finding_id:
+            reviews.setdefault(finding_id, review)
     return StudyExport(
         study_uid=study_uid,
         description=_text(row.get("description")),
         modality=_text(row.get("modality")),
         body_region=_text(row.get("body_region")),
         evidence=evidence,
-        reviews=_reviews(store, study_uid),
-        report_status=_report_status(store, study_uid, evidence, stored_digest),
+        reviews=reviews,
+        report_status=_report_status(
+            report, evidence, run.get("evidence_digest"), all_reviews, stored_at=run.get("created_at")
+        ),
     )
 
 
-def _reviews(store: Any, study_uid: str) -> dict[str, dict]:
-    """Newest review per finding id for this study (an empty map if the store has none)."""
+def _reviews(store: Any, study_uid: str) -> list[dict]:
+    """The study's reviews, newest first (none if the store keeps none)."""
     list_reviews = getattr(store, "list_reviews", None)
     if list_reviews is None or not study_uid:
-        return {}
-    newest: dict[str, dict] = {}
-    for review in list_reviews(study_uid=study_uid, limit=10_000) or ():
-        finding_id = str(review.get("finding_id") or "")
-        if finding_id and finding_id not in newest:  # rows come newest first
-            newest[finding_id] = review
-    return newest
+        return []
+    return list(list_reviews(study_uid=study_uid, limit=10_000) or ())
 
 
 def _report_status(
-    store: Any, study_uid: str, evidence: dict | None, stored_digest: str | None = None
+    report: dict,
+    evidence: dict | None,
+    stored_digest: str | None = None,
+    reviews: Sequence[dict] = (),
+    stored_at: Any = None,
 ) -> str:
-    get_report = getattr(store, "get_study_report", None)
-    if get_report is None or not evidence:
-        return "unsigned"
-    report = get_report(study_uid) or {}
-    if report.get("status") != "signed" or report.get("signed_bundle_id") != evidence.get("bundle_id"):
-        return "unsigned"
-    from radion.storage.db import signing_name_problem
-
-    if signing_name_problem(report.get("signed_by")):
-        # A placeholder such as "dr.local" signed before that was refused: the
-        # release gate does not count it (release_for), so neither does this.
+    """ "signed" only where the DICOM release gate would also count the signature."""
+    if not evidence or report.get("status") != "signed":
         return "unsigned"
     # Same bundle id is not enough: a re-analysis can replace the stored result
     # under that id, and the signature covers only the digest that was read.
     # The digest is the one of the evidence exported here; a stored digest that
     # disagrees with it means the row was changed under its recorded digest.
     from radion.domain.evidence import EvidenceBundle
+    from radion.storage.db import signature_problem
 
     try:
         computed = EvidenceBundle.model_validate(evidence).evidence_digest
     except Exception:  # noqa: BLE001 - fall back to the digest recorded with the run
         computed = None
-    if computed and stored_digest and computed != stored_digest:
-        return "unsigned"
     digest = computed or stored_digest
-    return "signed" if digest and report.get("signed_digest") == digest else "unsigned"
-
-
-# ---------------------------------------------------------------------------
-# Flattening: one row per finding
-# ---------------------------------------------------------------------------
+    if not digest or (stored_digest and digest != stored_digest):
+        return "unsigned"
+    problem = signature_problem(
+        report,
+        bundle_id=evidence.get("bundle_id"),
+        evidence_digest=digest,
+        stored_at=stored_at,
+        reviews=list(reviews),
+    )
+    return "unsigned" if problem else "signed"
 
 
 def finding_records(studies: Iterable[StudyExport]) -> list[dict]:
@@ -283,6 +290,19 @@ def _finding_record(
     primary = measurements[0] if measurements else {}
     quantity = _mapping(primary.get("quantity"))
     measurement_concept = _mapping(primary.get("concept"))
+    measurement_kind = measurement_concept.get("display")
+    measurements_text = "; ".join(_measurement_text(m) for m in measurements)
+    if (review or {}).get("action") == "correct":
+        # The analysis's own numbers are what the reviewer said was wrong: a row
+        # marked "corrected" carries the reviewer's measurement or none.
+        from radion.api.reading_room import _format_measurement_summary
+
+        theirs = _mapping((review or {}).get("measurement"))
+        quantity = _reviewer_quantity(theirs)
+        measurement_concept = {}
+        measurement_kind = theirs.get("kind")
+        measurements = [theirs] if theirs else []
+        measurements_text = _format_measurement_summary(theirs) if theirs else ""
 
     observation_id = finding.get("primary_observation_id")
     if observation_id is None:
@@ -308,11 +328,11 @@ def _finding_record(
         "grade_rationale": finding.get("grade_rationale"),
         "confidence": confidence.get("value"),
         "confidence_kind": confidence.get("kind"),
-        "measurement_kind": measurement_concept.get("display"),
+        "measurement_kind": measurement_kind,
         "measurement_concept_code": measurement_concept.get("code"),
         "measurement_region": primary.get("region"),
         "measurement_count": len(measurements),
-        "measurements": "; ".join(_measurement_text(m) for m in measurements),
+        "measurements": measurements_text,
         "value": quantity.get("value"),
         "unit": quantity.get("unit"),
         "slice_index": _slice_index(observation),
@@ -343,6 +363,25 @@ def _measurement_text(measurement: dict) -> str:
         text = f"{text} {unit}".strip()
     region = measurement.get("region")
     return f"{text} ({region})" if region else text
+
+
+def _reviewer_quantity(measurement: dict) -> dict:
+    """The one number of a reviewer's hand measurement, with its unit ({} if it has none)."""
+    if isinstance(measurement.get("mean"), int | float):
+        # A region or a histogram also has a volume: the density is the answer.
+        unit = measurement.get("unit") or "HU"
+        return {"value": measurement["mean"], "unit": "[hnsf'U]" if unit == "HU" else unit}
+    for key, unit in (
+        ("long_mm", "mm"),
+        ("mm", "mm"),
+        ("volume_mm3", "mm3"),
+        ("area_mm2", "mm2"),
+        ("degrees", "deg"),
+        ("value", measurement.get("unit")),
+    ):
+        if measurement.get(key) is not None:
+            return {"value": measurement[key], "unit": unit}
+    return {}
 
 
 def _slice_index(observation: dict | None) -> int | None:

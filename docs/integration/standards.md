@@ -45,8 +45,18 @@ page rendered, and the page reloads when the stored result changes. A FINAL SR l
 findings the reviewer rejected and findings the reviewer corrected (their
 machine measurement is what was corrected; the corrected value is in the
 signed report text); when a corrected finding is left out the SR is
-`CompletionFlag=PARTIAL`. A draft report save never sends anything to the
-archive; signing does. SEG and SR SOP and series UIDs are derived from the
+`CompletionFlag=PARTIAL`. A review counts only for the stored result it was
+made on. A signature is refused if the text or the reviews are no longer the
+ones the signer read (`read_token` of the report draft), and it is void once a
+finding of the analysis or of the report's agent run is reviewed again, the
+report is saved again, or the result is replaced; `signature_problem` in
+`src/radion/storage/db.py` is the one rule for the SR, the batch export and the
+page. The images, their geometry and the patient and exam they show are
+recorded with the analysis (as digests): the report cannot be signed, and no
+FINAL SR is written, while the study's images are others. An SR already in an
+archive is not withdrawn. A draft report save never sends anything to the archive. Signing sends the FINAL
+SR only through the API with `export_dicom`; the Sign button in the app does
+not send it, and says so. SEG and SR SOP and series UIDs are derived from the
 bundle and its evidence digest (and, for the SR, from its release state), and
 a SEG's series number from its place among the bundle's segmentations, so a
 retried job sends the same objects again instead of duplicates.
