@@ -667,12 +667,12 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     <div class="pane-body" id="panel-report" role="tabpanel" hidden>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
         <div class="vp-group">
-          <select id="report-exam-type" aria-label="Report template" style="padding:4px 7px;font-size:12px">
+          <select id="report-exam-type" autocomplete="off" aria-label="Report template" style="padding:4px 7px;font-size:12px">
             <option value="chest_ct" {% if default_exam_type == "chest_ct" %}selected{% endif %}>Chest CT</option>
             <option value="chest_radiograph" {% if default_exam_type == "chest_radiograph" %}selected{% endif %}>Chest Radiograph</option>
             <option value="chest_ct_mr" {% if default_exam_type == "chest_ct_mr" %}selected{% endif %}>Chest CT / MR</option>
           </select>
-          <select id="report-lang" aria-label="Report language" style="padding:4px 7px;font-size:12px">
+          <select id="report-lang" autocomplete="off" aria-label="Report language" style="padding:4px 7px;font-size:12px">
             <option value="en" selected>English (EN)</option>
             <option value="pt">Português (PT)</option>
           </select>
@@ -692,7 +692,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
 
       <div class="report-sec" style="margin-top:14px">
         <h3>Editable Impression</h3>
-        <textarea id="report-impression-edit" rows="4" style="width:100%;font-size:13px"></textarea>
+        <textarea id="report-impression-edit" autocomplete="off" rows="4" style="width:100%;font-size:13px"></textarea>
       </div>
 
       <div class="link-row" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--rule)">
@@ -811,6 +811,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     clicks: [],             // pending click points [{x, y, voxel}]
     manualMeasurements: [], // [{measurement_id, summary, kind, raw, svgShapes}]
     focusedFindingIdx: 0,
+    focusedFinding: null,
     sse: null,
     phase: 0,               // time point of a 4D series
     nPhases: 1,
@@ -1965,7 +1966,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         .then(function(data){
           activeRun = data.run;
           recordedCalls = data.calls || [];
-           reviews = data.reviews || reviews;
+           reviews = (data.reviews || []).concat(reviews.filter(function(r){ return r.run_id !== rid; }));
            hydrateInitialCalls();
            renderFindingsPanel();
            refreshReportDraft(rid);
@@ -2003,10 +2004,14 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
   const findingListEl = document.getElementById("finding-list");
   const countFindingsEl = document.getElementById("count-findings");
 
+  // The agent's findings and the analysis's own: a signature covers both, so
+  // both must be reviewable here even when an agent run is open.
   function currentFindings() {
-    if (activeRun && Array.isArray(activeRun.findings) && activeRun.findings.length) {
-      return activeRun.findings;
-    }
+    const agent = (activeRun && Array.isArray(activeRun.findings)) ? activeRun.findings : [];
+    return agent.concat(analysisFindings());
+  }
+
+  function analysisFindings() {
     if (EVIDENCE && Array.isArray(EVIDENCE.findings)) {
       const obsMap = {};
       (EVIDENCE.observations || []).forEach(function(o){ if (o && o.id) obsMap[o.id] = o; });
@@ -2026,6 +2031,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         }
         return {
           finding_id: f.id,
+          from_analysis: true,
           concept: f.concept,
           text: f.summary || (f.concept && f.concept.display),
           grade: f.grade,
@@ -2039,12 +2045,22 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     return [];
   }
 
-  function reviewFor(fid) {
-    return reviews.find(function(r){ return r.finding_id === fid && (!activeRun || !r.run_id || r.run_id === activeRun.run_id); });
+  function reviewRunId(finding) {
+    return finding.from_analysis ? "compiler" : activeRun.run_id;
+  }
+
+  function findingKey(finding) {
+    return reviewRunId(finding) + "/" + (finding.finding_id || finding.id);
+  }
+
+  function reviewFor(finding) {
+    const fid = finding.finding_id || finding.id;
+    const rid = reviewRunId(finding);
+    return reviews.find(function(r){ return r.finding_id === fid && r.run_id === rid; });
   }
 
   function submitReview(finding, action, measurementId, noteText) {
-    const rid = (activeRun && activeRun.run_id) || "compiler";
+    const rid = reviewRunId(finding);
     const fid = finding.finding_id || finding.id;
     const defaultMeasId = (action === "accept" && !measurementId && Array.isArray(finding.measurement_ids) && finding.measurement_ids.length)
       ? finding.measurement_ids[0]
@@ -2064,6 +2080,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         concept: finding.concept || null,
         point_mm: finding.point_mm || null,
         note: noteText || null,
+        evidence_digest: (finding.from_analysis && READ_RESULT) ? READ_RESULT.evidence_digest : null,
       }),
     })
       .then(function(r){ return r.json().then(function(b){ if (!r.ok) throw new Error(b.detail || "review error"); return b; }); })
@@ -2078,6 +2095,12 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       });
   }
 
+  function focusFinding(idx) {
+    vpState.focusedFindingIdx = idx;
+    const finding = currentFindings()[idx];
+    vpState.focusedFinding = finding ? findingKey(finding) : null;
+  }
+
   function renderFindingsPanel() {
     const list = currentFindings();
     countFindingsEl.textContent = String(list.length);
@@ -2087,15 +2110,22 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       return;
     }
 
+    // Keep the keyboard on the same finding when the list changes under it:
+    // "a" must never accept another one than the one that was highlighted.
+    const at = list.findIndex(function(f){ return findingKey(f) === vpState.focusedFinding; });
+    vpState.focusedFindingIdx = at >= 0 ? at : Math.min(vpState.focusedFindingIdx, list.length - 1);
+    vpState.focusedFinding = findingKey(list[vpState.focusedFindingIdx]);
+
     list.forEach(function(f, idx){
       const fid = f.finding_id || f.id;
-      const rev = reviewFor(fid);
+      const rev = reviewFor(f);
       const act = rev ? rev.action : "";
       const row = document.createElement("div");
       row.className = "finding-row" + (idx === vpState.focusedFindingIdx ? " is-focused" : "");
       row.setAttribute("data-idx", String(idx));
 
       const display = (f.concept && f.concept.display) || "Finding";
+      const originBadge = (f.from_analysis && list.some(function(x){ return !x.from_analysis; })) ? '<span class="badge">analysis</span> ' : "";
       const sliceBadge = (typeof f.slice_index === "number") ? ('<span class="badge">slice ' + f.slice_index + '</span> ') : "";
       const revBadge = rev ? ('<span class="badge badge--accent">' + rev.action + ' · ' + rev.reviewer + '</span>') : '<span class="badge">unreviewed</span>';
 
@@ -2106,7 +2136,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
       row.innerHTML =
         '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">' +
           '<strong>' + display + '</strong>' +
-          '<div>' + sliceBadge + revBadge + '</div>' +
+          '<div>' + originBadge + sliceBadge + revBadge + '</div>' +
         '</div>' +
         '<p class="note" style="margin:6px 0 0;color:var(--ink-2)">' + (f.text || "") + '</p>' +
         '<div class="finding-actions">' +
@@ -2126,7 +2156,7 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         '</div>';
 
       row.addEventListener("click", function(ev){
-        vpState.focusedFindingIdx = idx;
+        focusFinding(idx);
         const targetBtn = ev.target.closest("button[data-act]");
         if (!targetBtn) return;
         const buttonAction = targetBtn.getAttribute("data-act");
@@ -2158,9 +2188,40 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
   const reportSectionsBox = document.getElementById("report-sections-box");
   const reportImpEdit = document.getElementById("report-impression-edit");
 
+  // The one place that says who signed what: the name stands only over the text
+  // and the findings that were signed, never over a draft drawn since.
+  function reportStatus(draft, impressionIsSaved) {
+    const saved = draft.saved;
+    if (!saved || !saved.version) return "";
+    const lapsed = signatureLapsed(saved);
+    if (draft.saved_before_result) {
+      return lapsed + "The analysis changed after this report was saved. The impression below was drafted again; the saved text is replaced when you save.";
+    }
+    if (lapsed || draft.reviewed_after_save) {
+      return lapsed +
+        (draft.reviewed_after_save ? "A finding was reviewed after this report was saved. " : "") +
+        "Check that the impression below still agrees, then save or sign again.";
+    }
+    const shown = impressionIsSaved && draft.is_saved_text;
+    if (saved.status === "signed") {
+      return shown
+        ? "Signed by " + saved.signed_by + " (version " + saved.version + ")."
+        : "Version " + saved.version + " was signed by " + saved.signed_by + ". What is shown here is a new draft, and nobody has signed it.";
+    }
+    return shown ? "Saved draft (version " + saved.version + "). Drafts are not released." : "";
+  }
+
   function renderReportPanel(draft, opts) {
     if (!draft) return;
     reportDraft = draft;
+    // The findings list shows the reviews this draft rests on, also one made
+    // in another tab: what is signed is what both panels show.
+    const reviewsBefore = JSON.stringify(reviews);
+    reviews = (draft.reviews || []).concat(reviews.filter(function(r){
+      return r.run_id !== "compiler" && r.run_id !== draft.run_id;
+    }));
+    // Drawing the list again closes a correction that is being typed.
+    if (JSON.stringify(reviews) !== reviewsBefore) renderFindingsPanel();
     document.getElementById("report-disclaimer").textContent = draft.review_note;
     reportSectionsBox.innerHTML = "";
     (draft.sections || []).forEach(function(sec){
@@ -2201,8 +2262,10 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     const savedMatches = Boolean(
       !(opts && opts.regenerate) &&
       saved &&
+      // Cleared text stays cleared; text written for an earlier result is not
+      // reused, because its numbers may no longer be the ones shown.
       Array.isArray(saved.impression) &&
-      saved.impression.length > 0 &&
+      !draft.saved_before_result &&
       (!saved.language || saved.language === draft.language) &&
       (!draft.run_id || !saved.run_id || saved.run_id === draft.run_id)
     );
@@ -2211,16 +2274,55 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     } else {
       reportImpEdit.value = (draft.impression || []).map(function(i){ return i.text; }).join("\n");
     }
+    document.getElementById("report-save-status").textContent = reportStatus(draft, savedMatches);
   }
 
+  reportImpEdit.addEventListener("input", function(){
+    const saved = reportDraft && reportDraft.saved;
+    if (!saved || saved.status !== "signed") return;
+    document.getElementById("report-save-status").textContent = "Version " + saved.version + " was signed by " +
+      saved.signed_by + ". Your changes to the text are not part of it until you sign again.";
+  });
+
+  function signatureLapsed(report) {
+    if (!report || report.status !== "void") return "";
+    return "The signature of " + (report.signed_by || "the reviewer") + " no longer stands" + ({
+      result: ": the analysis changed after it. ",
+      reviewed: ": a finding was reviewed after it. ",
+      edited: ": the report was changed after it. ",
+      placeholder: ": it names nobody. ",
+    }[report.signature_problem] || ". ");
+  }
+
+  // Someone else can save this report, or void its signature by a review, while
+  // this page is open: it must not go on saying who signed it.
+  function followReport(now) {
+    const shown = reportDraft && reportDraft.saved;
+    if (!now || !now.version || !reportDraft) return;
+    const version = shown ? shown.version : 0;
+    if (now.version < version || (now.version === version && now.status === shown.status)) return;
+    const statusEl = document.getElementById("report-save-status");
+    if (now.version === version) {
+      reportDraft.saved = Object.assign({}, shown, { status: now.status, signature_problem: now.signature_problem });
+      statusEl.textContent = signatureLapsed(reportDraft.saved) +
+        "Press Rebuild to see the report as it is now, then save or sign again.";
+    } else {
+      statusEl.textContent = "This report was " + (now.status === "signed" ? "signed by " + now.signed_by : "saved") +
+        " elsewhere (version " + now.version + ") since this page loaded. Reload the page to see it.";
+    }
+  }
+
+  let reportRequest = 0;
   function refreshReportDraft(explicitRunId, opts) {
+    const request = ++reportRequest;
     const exam = document.getElementById("report-exam-type").value;
     const lang = document.getElementById("report-lang").value;
     const rid = explicitRunId || (activeRun && activeRun.run_id) || "";
     const qs = "?exam_type=" + encodeURIComponent(exam) + "&language=" + encodeURIComponent(lang) + (rid ? ("&run_id=" + encodeURIComponent(rid)) : "");
     fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/report" + qs)
       .then(function(r){ return r.json(); })
-      .then(function(d){ renderReportPanel(d, opts); })
+      // An older answer that arrives late must not replace the newer one.
+      .then(function(d){ if (request === reportRequest) renderReportPanel(d, opts); })
       .catch(function(){});
   }
 
@@ -2232,6 +2334,8 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     const statusEl = document.getElementById("report-save-status");
     statusEl.textContent = sign ? "Signing report…" : "Saving draft and audit attribution…";
     const lines = reportImpEdit.value.split("\n").map(function(s){ return s.trim(); }).filter(Boolean);
+    const sentDraft = reportDraft;
+    const sentText = reportImpEdit.value;
     const saved = reportDraft && reportDraft.saved;
     fetch("/ui/studies/" + encodeURIComponent(STUDY_UID) + "/report", {
       method: "POST",
@@ -2253,6 +2357,9 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         // newer one has replaced it since.
         bundle_id: READ_RESULT ? READ_RESULT.bundle_id : null,
         evidence_digest: READ_RESULT ? READ_RESULT.evidence_digest : null,
+        // The text and the reviews this tab shows: the server refuses to sign
+        // if what is stored now would read differently.
+        read_token: reportDraft ? reportDraft.read_token : null,
       }),
     })
       .then(function(r){
@@ -2266,10 +2373,20 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
           statusEl.textContent = (sign ? "Not signed: " : "Not saved: ") + msg;
           return;
         }
-        if (reportDraft) reportDraft.saved = res.body.report;
         const rep = res.body.report;
+        const unchanged = reportDraft === sentDraft && reportImpEdit.value === sentText;
+        if (reportDraft) {
+          reportDraft.saved = rep;
+          reportDraft.is_saved_text = unchanged;
+          reportDraft.saved_before_result = reportDraft.reviewed_after_save = false;
+        }
+        if (!unchanged) {
+          // The panel moved on while this was being stored.
+          statusEl.textContent = reportStatus(reportDraft, false) || "Saved version " + rep.version + ". What is shown here has changed since.";
+          return;
+        }
         statusEl.textContent = rep.status === "signed"
-          ? "Signed by " + rep.signed_by + " (version " + rep.version + ")."
+          ? "Signed by " + rep.signed_by + " (version " + rep.version + ")."{% if archive_export_enabled %} + " Nothing was sent to the archive: a report already there is still the preliminary one."{% endif %}
           : "Saved draft (" + rep.language.toUpperCase() + ", version " + rep.version + ")" + (rep.reviewer ? " attributed to " + rep.reviewer : "") + ". Drafts are not released.";
       })
       .catch(function(err){ statusEl.textContent = "Save failed: " + err; });
@@ -2341,8 +2458,8 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
     else if (k === "j" || k === "k" || k === "a" || k === "r" || k === "c") {
       const list = currentFindings();
       if (!list.length) return;
-      if (k === "j") { vpState.focusedFindingIdx = Math.min(list.length - 1, vpState.focusedFindingIdx + 1); renderFindingsPanel(); }
-      else if (k === "k") { vpState.focusedFindingIdx = Math.max(0, vpState.focusedFindingIdx - 1); renderFindingsPanel(); }
+      if (k === "j") { focusFinding(Math.min(list.length - 1, vpState.focusedFindingIdx + 1)); renderFindingsPanel(); }
+      else if (k === "k") { focusFinding(Math.max(0, vpState.focusedFindingIdx - 1)); renderFindingsPanel(); }
       else if (k === "a") submitReview(list[vpState.focusedFindingIdx], "accept", null, null);
       else if (k === "r") submitReview(list[vpState.focusedFindingIdx], "reject", null, null);
       else if (k === "c") {
@@ -2367,7 +2484,9 @@ dialog.keys-dialog h3 { margin: 0 0 10px; font-size: 14px; }
         if (body.bundle_id !== shownBundleId ||
             (body.evidence_digest !== undefined && (body.evidence_digest || null) !== shownDigest)) {
           window.location.reload();
+          return;
         }
+        followReport(body.report);
       })
       .catch(function(){});
   }

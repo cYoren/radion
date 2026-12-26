@@ -59,6 +59,8 @@ class AnalysisResult:
     #: Study data ingest could not read (only non-empty when partial ingest
     #: was explicitly allowed).
     dropped: list[str] = field(default_factory=list)
+    #: ``Volume.images_digest`` of the primary series that was analysed.
+    images_digest: str | None = None
 
     @property
     def bundle_id(self) -> str:
@@ -366,7 +368,12 @@ def analyse(
     )
 
     return AnalysisResult(
-        bundle=bundle, plan=plan, study=context, warnings=warnings, dropped=list(study.dropped)
+        bundle=bundle,
+        plan=plan,
+        study=context,
+        warnings=warnings,
+        dropped=list(study.dropped),
+        images_digest=volume.images_digest(),
     )
 
 

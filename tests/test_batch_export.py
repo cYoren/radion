@@ -594,6 +594,36 @@ def test_rejected_finding_is_left_out_and_unreviewed_is_marked(tmp_path: Path):
     assert {r["review_status"] for r in plain} == {"unreviewed"}
 
 
+def test_a_corrected_row_carries_the_reviewers_measurement_never_the_machines(tmp_path: Path):
+    study_uid, nodule, mass, studies, runs = _one_study_two_findings()
+    reviews = [
+        {"study_uid": study_uid, "finding_id": nodule["id"], "action": "correct", "reviewer": "Ana Lima",
+         "measurement": {"kind": "bidimensional", "long_mm": 9.5, "short_mm": 4.0}},
+        {"study_uid": study_uid, "finding_id": mass["id"], "action": "correct", "reviewer": "Ana Lima",
+         "measurement_id": "m-1", "measurement": None},
+    ]
+    rows = finding_records(collect_studies(ReviewedStore(studies, runs, reviews), uids=[study_uid]))
+    by_id = {r["finding_id"]: r for r in rows}
+    corrected = by_id[nodule["id"]]
+    assert corrected["review_status"] == "corrected"
+    assert (corrected["value"], corrected["unit"]) == (9.5, "mm")
+    assert corrected["measurements"] == "9.5 × 4.0 mm"
+    # The reviewer's measurement could not be read back: no number is better than the wrong one.
+    unknown = by_id[mass["id"]]
+    assert (unknown["value"], unknown["unit"], unknown["measurements"]) == (None, None, "")
+
+
+def test_a_corrected_density_is_exported_as_a_density_not_as_the_regions_volume():
+    study_uid, nodule, _, studies, runs = _one_study_two_findings()
+    reviews = [
+        {"study_uid": study_uid, "finding_id": nodule["id"], "action": "correct", "reviewer": "Ana Lima",
+         "measurement": {"kind": "roi", "mean": -612.0, "volume_mm3": 523.6, "unit": "HU"}},
+    ]
+    rows = finding_records(collect_studies(ReviewedStore(studies, runs, reviews), uids=[study_uid]))
+    row = next(r for r in rows if r["finding_id"] == nodule["id"])
+    assert (row["value"], row["unit"], row["measurements"]) == (-612.0, "[hnsf'U]", "mean -612.0 HU")
+
+
 def test_report_status_is_signed_only_for_the_signed_bundle():
     study_uid, _, _, studies, runs = _one_study_two_findings()
     runs[study_uid]["evidence_digest"] = "sha256:read"

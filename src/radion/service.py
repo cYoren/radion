@@ -8,10 +8,13 @@ handler.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from radion.config import Settings, get_settings
 from radion.dicom.client import DicomwebClient
@@ -127,20 +130,32 @@ def release_for(store: Store, bundle, settings: Settings | None = None) -> Relea
     re-analysis that changed the result, or an edit after signing, needs a new
     signature.
     """
-    report = store.get_study_report(bundle.study.study_uid)
+    study_uid = bundle.study.study_uid
+    # The report before the reviews, and the reviews once: a review that lands
+    # between two reads must not change what this signature releases.
+    report = store.get_study_report(study_uid)
     if not report or report.get("status") != "signed":
         return None
-    if report.get("signed_bundle_id") != bundle.bundle_id:
-        return None
-    if report.get("signed_digest") != bundle.evidence_digest:
-        return None
-    from radion.storage.db import signing_name_problem
+    from radion.storage.db import reviews_of_result, signature_problem
 
-    reviewer = str(report.get("signed_by") or "").strip()
-    if signing_name_problem(reviewer):
-        # Empty, or a console placeholder such as "dr.local": nobody signed.
+    stored = store.get_run(bundle.bundle_id) or {}
+    all_reviews = store.list_reviews(study_uid=study_uid, run_id="compiler", limit=1000)
+    of_run = (
+        store.list_reviews(study_uid=study_uid, run_id=report["run_id"], limit=1)
+        if report.get("run_id")
+        else []
+    )
+    if signature_problem(
+        report,
+        bundle_id=bundle.bundle_id,
+        evidence_digest=bundle.evidence_digest,
+        stored_at=stored.get("created_at"),
+        reviews=[*all_reviews, *of_run],
+    ):
         return None
-    pending, rejected, corrected = compiled_review_state(store, bundle, split=True)
+    reviewer = str(report["signed_by"]).strip()
+    reviews = reviews_of_result(all_reviews, stored)
+    pending, rejected, corrected = compiled_review_state(store, bundle, split=True, reviews=reviews)
     if pending:
         # The SR carries the analysis's own findings: each one must have been
         # accepted, corrected or rejected before it can leave as FINAL.
@@ -157,7 +172,113 @@ def release_for(store: Store, bundle, settings: Settings | None = None) -> Relea
     )
 
 
-def compiled_review_state(store: Store, bundle, *, split: bool = False):
+def patient_mark(dataset: Any) -> str:
+    """A digest of whom, and of which exam, a DICOM object is about: to compare, not to read."""
+    tags = ("PatientID", "PatientName", "PatientBirthDate", "PatientSex", "AccessionNumber", "StudyDate")
+    who = [str(dataset.get("StudyInstanceUID") or ""), *(str(dataset.get(t) or "").strip() for t in tags)]
+    return "sha256:" + hashlib.sha256(json.dumps(who).encode()).hexdigest()
+
+
+def _patient_in(source: StudySource, series_uid: str) -> str | None:
+    """The :func:`patient_mark` of a series as it is now; None if it cannot be read."""
+    try:
+        uids = _primary_instance_uids(source, series_uid)
+        return patient_mark(source.read_instance(series_uid, uids[0])) if uids else None
+    except Exception as exc:  # noqa: BLE001 - the archive being away is not a failed analysis or signature
+        logger.warning("could not read whose images these are: %s", type(exc).__name__)
+        return None
+
+
+def another_patient_now(study_uid: str, bundle, run: dict, settings: Settings) -> bool:
+    """True if the study's images now show another patient or exam than the analysed ones."""
+    primary = bundle.study.primary_series()
+    analysed = (run.get("images") or {}).get("patient")
+    if primary is None or not analysed:
+        return False
+    try:
+        source = _resolve_study_source(study_uid, settings)
+    except Exception:  # noqa: BLE001 - no images at hand: the export checks them before it writes FINAL
+        return False
+    return _patient_in(source, primary.series_uid) not in (None, analysed)
+
+
+def _export_released(
+    bundle,
+    *,
+    store: Store,
+    settings: Settings,
+    source: StudySource,
+    volume: list[str],
+    artifacts: ArtifactStore,
+    out_dir: Path,
+    images_digest: str | None = None,
+) -> tuple[ExportResult, str | None]:
+    """Export the bundle, FINAL only if a signature stands when the files are written.
+
+    A stored result is old and the files are read now: they can have been
+    uploaded again since, with other pixels or another patient under the same
+    UIDs. ``images_digest`` is that of the volume the caller just loaded; it is
+    loaded here if needed.
+
+    Returns the export and, if a standing signature was not used, why. Writing
+    takes time, so the gate is asked again afterwards; what was written on a
+    signature that was voided meanwhile is removed and written as PRELIMINARY.
+    """
+    from pydicom import dcmread
+
+    from radion.dicom.ingest import load_study
+
+    again = "run the analysis again and sign its result"
+    held: str | None = None
+    release = signed = release_for(store, bundle, settings)
+    analysed: dict = {}
+    if signed is not None:
+        analysed = (store.get_run(bundle.bundle_id) or {}).get("images") or {}
+        if not analysed.get("volume") or not analysed.get("patient"):
+            held = f"the analysis does not say which images it was made from; {again}"
+        else:
+            if images_digest is None:
+                primary = bundle.study.primary_series()
+                there = load_study(source).volumes.get(primary.series_uid) if primary else None
+                images_digest = there.images_digest() if there is not None else None
+            if images_digest != analysed["volume"]:
+                held = f"the images are not the ones that were analysed; {again}"
+        if held:
+            release = None
+    while True:
+        result = export_evidence(
+            bundle,
+            read_instance=source.read_instance,
+            instance_uids=volume,
+            artifacts=artifacts,
+            out_dir=out_dir,
+            release=release,
+        )
+        if release is None or not result.final or result.sr_path is None:
+            return result, held if signed else None
+        written_for = patient_mark(dcmread(result.sr_path))
+        if release_for(store, bundle, settings) != release:
+            release = signed = None
+        elif written_for != analysed["patient"]:
+            release = None
+            held = f"the images now show another patient or exam than the ones that were analysed; {again}"
+        else:
+            return result, None
+        for path in (result.sr_path, *result.seg_paths):
+            Path(path).unlink(missing_ok=True)
+
+
+def _compiler_reviews(store: Store, bundle) -> list[dict]:
+    """Reviews of the evidence compiler's findings made on this stored result, newest first."""
+    from radion.storage.db import reviews_of_result
+
+    rows = store.list_reviews(study_uid=bundle.study.study_uid, run_id="compiler", limit=1000)
+    return reviews_of_result(rows, store.get_run(bundle.bundle_id))
+
+
+def compiled_review_state(
+    store: Store, bundle, *, split: bool = False, reviews: list[dict] | None = None
+):
     """The analysis findings still pending review, and those not released as-is.
 
     Returns ``(pending, withheld)``, where ``withheld`` holds the findings a
@@ -165,7 +286,7 @@ def compiled_review_state(store: Store, bundle, *, split: bool = False):
     is what the reviewer said was wrong). With ``split`` it returns
     ``(pending, rejected, corrected)``. Reviews of the evidence compiler's own
     findings are filed under run id ``compiler``; the latest review of each
-    finding counts.
+    finding counts, and only if it was made on this stored result.
     """
     from radion.domain.enums import Presence
 
@@ -173,7 +294,7 @@ def compiled_review_state(store: Store, bundle, *, split: bool = False):
     if not present:
         return ([], set(), set()) if split else ([], set())
     latest: dict[str, str] = {}
-    for review in store.list_reviews(study_uid=bundle.study.study_uid, run_id="compiler", limit=1000):
+    for review in _compiler_reviews(store, bundle) if reviews is None else reviews:
         latest.setdefault(str(review.get("finding_id")), str(review.get("action")))
     pending = [fid for fid in present if fid not in latest]
     rejected = {fid for fid in present if latest.get(fid) == "reject"}
@@ -213,6 +334,8 @@ def analyse_and_persist(
         problems.extend(f"not read: {note}" for note in result.dropped)
 
     store.upsert_study(_study_row(result))
+    analysed_series = bundle.study.primary_series()
+    patient = _patient_in(source, analysed_series.series_uid) if analysed_series else None
     stored = store.save_run(
         bundle_id=bundle.bundle_id,
         study_uid=study_uid,
@@ -223,13 +346,14 @@ def analyse_and_persist(
         tool_ids=[d.tool_id for d in result.plan.selected],
         content_key=bundle.bundle_id,
         evidence_digest=bundle.evidence_digest,
+        images={"volume": result.images_digest, "patient": patient} if patient else None,
     )
     notes: list[str] = []
     if stored == "replaced":
         # Not a failure of this analysis (it is complete and is what is stored
         # now), but a reader must know an earlier result under this id is gone.
         notes.append(
-            f"bundle {bundle.bundle_id} was stored before with a different result; "
+            f"bundle {bundle.bundle_id} was stored before with a different result or from other images; "
             "the stored copy was replaced and any sign-off on it no longer applies"
         )
         logger.warning("%s", notes[-1])
@@ -262,7 +386,6 @@ def analyse_and_persist(
             problems.append(f"source images not stored in the archive: {stow_error}")
 
     if export:
-        release = release_for(store, bundle, settings)
         out_dir = settings.work_dir / "exports" / bundle.bundle_id
         if out_dir.exists():
             shutil.rmtree(out_dir)
@@ -276,14 +399,17 @@ def analyse_and_persist(
             store.audit(action="export_skipped", study_uid=study_uid, detail={"reason": "planar radiograph: DICOM SEG/SR export not supported yet"})
         elif volume:
             try:
-                export_result = export_evidence(
+                export_result, held = _export_released(
                     bundle,
-                    read_instance=source.read_instance,
-                    instance_uids=volume,
+                    store=store,
+                    settings=settings,
+                    source=source,
+                    volume=volume,
                     artifacts=artifacts,
                     out_dir=out_dir,
-                    release=release,
                 )
+                if held:
+                    notes.append(held)
             except Exception as exc:  # noqa: BLE001 - export must not lose the analysis
                 logger.warning("DICOM export failed for %s: %s", bundle.bundle_id, exc)
                 export_ok = False
@@ -940,7 +1066,6 @@ def annotations_for(
     """
     from radion.dicom.ingest import load_study
     from radion.domain.evidence import EvidenceBundle
-    from radion.export.dicom_objects import export_evidence
     from radion.pipeline.orchestrator import build_study_context
     from radion.storage.db import Store
 
@@ -958,6 +1083,7 @@ def annotations_for(
 
     artifacts = ArtifactStore(settings.artifacts_dir)
     source = _resolve_study_source(study_uid, settings)
+    held: str | None = None
 
     if use_session_annotations:
         if measurement_ids and not req_meas:
@@ -979,7 +1105,6 @@ def annotations_for(
         refuse_off_phase(req_meas)
         # Session measurements are an agent's or a reader's working marks, not a
         # signed report, so their SR always goes out PRELIMINARY.
-        release = None
         bundle = _session_annotation_bundle(
             study_context=study_context,
             loaded_volume=loaded_vol,
@@ -1014,25 +1139,39 @@ def annotations_for(
                 f"the stored bundle {bundle.bundle_id} does not match its recorded digest; "
                 "re-run the analysis before exporting it"
             )
-        release = release_for(store, bundle, settings)
         loaded_study = load_study(source)
-        if primary.series_uid in loaded_study.volumes:
-            volume = list(loaded_study.volumes[primary.series_uid].instances)
-        else:
-            volume = _primary_instance_uids(source, primary.series_uid)
+        now_there = loaded_study.volumes.get(primary.series_uid)
+        volume = (
+            list(now_there.instances)
+            if now_there is not None
+            else _primary_instance_uids(source, primary.series_uid)
+        )
+        images_digest = now_there.images_digest() if now_there is not None else "not read"
 
     out_dir = output_dir if output_dir is not None else settings.work_dir / "annotations" / study_uid
     if output_dir is None and out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    result = export_evidence(
-        bundle,
-        read_instance=source.read_instance,
-        instance_uids=volume,
-        artifacts=artifacts,
-        out_dir=out_dir,
-        release=release,
-    )
+    if use_session_annotations:
+        result = export_evidence(
+            bundle,
+            read_instance=source.read_instance,
+            instance_uids=volume,
+            artifacts=artifacts,
+            out_dir=out_dir,
+            release=None,
+        )
+    else:
+        result, held = _export_released(
+            bundle,
+            store=store,
+            settings=settings,
+            source=source,
+            volume=volume,
+            artifacts=artifacts,
+            out_dir=out_dir,
+            images_digest=images_digest,
+        )
     if use_session_annotations and not result.any:
         detail = "; ".join(result.notes) if result.notes else "no exportable SR or SEG objects produced"
         raise ServiceError(f"failed to export session annotations: {detail}")
@@ -1063,14 +1202,18 @@ def annotations_for(
         "stow_error": stow_error,
         "sr_state": "final" if result.final else "preliminary",
         "directory": str(out_dir),
-        "note": _export_note(stored_series, stow_error, final=result.final),
+        "note": _export_note(stored_series, stow_error, final=result.final, held=held),
     }
 
 
-def _export_note(stored_series: list[str], stow_error: str | None, *, final: bool) -> str:
+def _export_note(
+    stored_series: list[str], stow_error: str | None, *, final: bool, held: str | None = None
+) -> str:
     state = (
         "The SR is FINAL, signed by the reviewer named in it."
         if final
+        else f"The SR is PRELIMINARY although the report is signed: {held}."
+        if held
         else "The SR is PRELIMINARY: no named reviewer has signed this exact result."
     )
     if stow_error:

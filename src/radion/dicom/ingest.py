@@ -101,6 +101,16 @@ class Volume:
         payload = np.ascontiguousarray(np.rint(self.array).astype(np.int16))
         return "sha256:" + hashlib.sha256(payload.tobytes()).hexdigest()
 
+    def images_digest(self) -> str:
+        """Every phase's pixels and where they lie in the patient."""
+        digest = hashlib.sha256(self.pixel_digest().encode())
+        for array in self.phases.arrays if self.phases else ():
+            digest.update(np.ascontiguousarray(np.rint(array).astype(np.int16)).tobytes())
+        g = self.geometry
+        place = (g.row_spacing_mm, g.col_spacing_mm, g.slice_spacing_mm, *g.orientation, *g.origin)
+        digest.update(repr((self.shape, [round(float(v), 4) + 0.0 for v in place])).encode())
+        return "sha256:" + digest.hexdigest()
+
 
 @dataclass
 class StudyBundle:
@@ -217,13 +227,17 @@ class DirectorySource:
 
 
 def _looks_like_dicom(path: Path) -> bool:
-    if path.suffix.lower() in (".dcm", ".dicom"):
-        return True
     try:
         with path.open("rb") as handle:
             head = handle.read(132)
     except OSError:
+        head = b""
+    if head.startswith(b"\x00\x05\x16\x07"):
+        # AppleDouble: the "._name.dcm" companion macOS writes next to each file
+        # on a USB stick or in a zip. File-system metadata, not a lost image.
         return False
+    if path.suffix.lower() in (".dcm", ".dicom"):
+        return True
     return len(head) == 132 and head[128:132] == b"DICM"
 
 
@@ -804,12 +818,23 @@ def _instance_uids(source: StudySource, series: SeriesMeta) -> list[str]:
 
 
 def load_study(source: StudySource, *, max_series: int = 40) -> StudyBundle:
-    all_metas = source.series_meta()
-    metas = all_metas[:max_series]
+    metas: list[SeriesMeta] = []
+    over_cap: list[SeriesMeta] = []
+    images = 0
+    for meta in source.series_meta():
+        # The cap is on image series. SEG and SR series (Radion's own exports
+        # come back from the archive as one series per segment) are never read,
+        # so they must not push a study over it and have it refused.
+        if meta.modality not in (Modality.SEG, Modality.SR):
+            images += 1
+            if images > max_series:
+                over_cap.append(meta)
+                continue
+        metas.append(meta)
     volumes: dict[str, Volume] = {}
     warnings: list[str] = []
     dropped: list[str] = list(getattr(source, "problems", ()) or ())
-    for meta in all_metas[max_series:]:
+    for meta in over_cap:
         dropped.append(
             f"series {meta.series_uid} ({meta.description or meta.modality.value}) not read: "
             f"past the {max_series}-series limit"

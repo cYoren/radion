@@ -804,3 +804,253 @@ def test_migrate_gives_up_with_a_reason_when_a_peer_holds_the_lock(store):
         assert time.monotonic() - started < 10
     # Released with the peer's transaction: the next start migrates normally.
     store.migrate(lock_wait_s=5)
+
+
+def test_two_first_saves_of_a_report_cannot_both_win(store):
+    """No row exists yet, so no row lock can serialise them: version 0 must still win only once."""
+    import threading
+
+    from sqlalchemy import text
+
+    from radion.storage.db import ReportConflict
+
+    uid = "1.2.826.0.1.3680043.10.3397.903"
+    with store.conn() as connection:
+        connection.execute(text("DELETE FROM study_reports WHERE study_uid = :uid"), {"uid": uid})
+    outcomes: list[object] = []
+    barrier = threading.Barrier(6)
+
+    def save(n: int) -> None:
+        barrier.wait()
+        try:
+            saved = store.save_study_report(
+                study_uid=uid, run_id=None, exam_type="chest_ct", language="en",
+                sections=[], impression=[str(n)], reviewer=f"Reader {n}", expected_version=0,
+            )
+            outcomes.append(saved["version"])
+        except ReportConflict as exc:
+            outcomes.append(("conflict", exc.current_version))
+
+    threads = [threading.Thread(target=save, args=(n,)) for n in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(outcomes, key=str) == [("conflict", 1)] * 5 + [1]
+
+
+def _signoff_study(store, uid: str) -> dict:
+    """A clean study with one stored result and one reviewed finding."""
+    from sqlalchemy import text
+
+    with store.conn() as connection:
+        for table in ("study_reports", "finding_reviews", "analysis_runs"):
+            connection.execute(text(f"DELETE FROM {table} WHERE study_uid = :uid"), {"uid": uid})
+    store.save_run(**{**_run_row(f"bundle-{uid[-3:]}", "sha256:one", 1), "study_uid": uid})
+    return store.latest_run(uid)
+
+
+def _review(store, uid: str, action: str = "accept", **extra) -> dict:
+    return store.save_review(
+        run_id="compiler", study_uid=uid, finding_id=f"fnd-{uid}", action=action, reviewer="Ana Lima", **extra
+    )
+
+
+def _sign(store, uid: str, **extra) -> dict:
+    return store.save_study_report(
+        study_uid=uid, run_id=None, exam_type="chest_ct", language="en", sections=[], impression=[],
+        reviewer="Ana Lima", sign=True, signed_bundle_id=f"bundle-{uid[-3:]}", signed_digest="sha256:one", **extra,
+    )
+
+
+def _problem(store, uid: str, reviews: list[dict] | None = None) -> str | None:
+    from radion.storage.db import signature_problem
+
+    run = store.latest_run(uid)
+    return signature_problem(
+        store.get_study_report(uid),
+        bundle_id=run["bundle_id"],
+        evidence_digest=run["evidence_digest"],
+        stored_at=run["created_at"],
+        reviews=store.list_reviews(study_uid=uid) if reviews is None else reviews,
+    )
+
+
+def test_a_review_that_waited_for_the_signature_is_later_than_it(store):
+    """now() is when a transaction began: a review begun first and stored after must still void."""
+    import threading
+
+    from sqlalchemy import text
+
+    from radion.storage.db import _lock_study
+
+    uid = "1.2.826.0.1.3680043.10.3397.904"
+    _signoff_study(store, uid)
+    first = _review(store, uid)
+    late: list[dict] = []
+    with store.conn() as connection:
+        # The signature's transaction holds the lock; the review begins now and waits.
+        moment = _lock_study(connection, uid)
+        waiting = threading.Thread(target=lambda: late.append(_review(store, uid, "reject")))
+        waiting.start()
+        waiting.join(0.5)
+        assert waiting.is_alive()
+        connection.execute(
+            text(
+                """INSERT INTO study_reports (study_uid, sections, impression, status, version,
+                                              signed_by, signed_at, updated_at,
+                                              signed_bundle_id, signed_digest)
+                   VALUES (:uid, '[]', '[]', 'signed', 1, 'Ana Lima', :at, :at,
+                           'bundle-904', 'sha256:one')"""
+            ),
+            {"uid": uid, "at": moment},
+        )
+    waiting.join(10)
+    assert _problem(store, uid, [first]) is None
+    assert _problem(store, uid, late) == "reviewed"
+
+
+def test_signoff_order_survives_a_clock_set_back(store):
+    """A signature stamped by a clock that ran ahead is still older than the review after it."""
+    from sqlalchemy import text
+
+    uid = "1.2.826.0.1.3680043.10.3397.905"
+    _signoff_study(store, uid)
+    _review(store, uid)
+    _sign(store, uid)
+    with store.conn() as connection:
+        connection.execute(
+            text(
+                """UPDATE study_reports SET signed_at = signed_at + interval '1 day',
+                          updated_at = updated_at + interval '1 day' WHERE study_uid = :uid"""
+            ),
+            {"uid": uid},
+        )
+    assert _problem(store, uid) is None
+    _review(store, uid, "reject")
+    assert _problem(store, uid) == "reviewed"
+
+
+def test_a_review_that_lands_while_signing_refuses_the_signature(store):
+    from radion.storage.db import ReviewConflict
+
+    uid = "1.2.826.0.1.3680043.10.3397.906"
+    _signoff_study(store, uid)
+    checked = _review(store, uid)["at"]
+    _review(store, uid, "reject")
+    with pytest.raises(ReviewConflict):
+        _sign(store, uid, reviews_checked_to=checked)
+    with pytest.raises(ReviewConflict):
+        _sign(store, uid, reviews_checked_to=None)
+    assert store.get_study_report(uid) is None
+    newest = store.list_reviews(study_uid=uid)[0]["at"]
+    assert _sign(store, uid, reviews_checked_to=newest)["status"] == "signed"
+
+
+def test_a_review_of_a_result_replaced_meanwhile_is_refused(store):
+    from radion.storage.db import ReviewConflict, reviews_of_result
+
+    uid = "1.2.826.0.1.3680043.10.3397.907"
+    read = _signoff_study(store, uid)
+    assert _review(store, uid, made_on=read)
+    store.save_run(**{**_run_row(read["bundle_id"], "sha256:two", 2), "study_uid": uid})
+    assert reviews_of_result(store.list_reviews(study_uid=uid), store.latest_run(uid)) == []
+    with pytest.raises(ReviewConflict):
+        _review(store, uid, made_on=read)
+    assert reviews_of_result(store.list_reviews(study_uid=uid), store.latest_run(uid)) == []
+
+
+def test_a_result_that_lands_while_signing_refuses_the_signature(store):
+    from radion.storage.db import ReviewConflict
+
+    uid = "1.2.826.0.1.3680043.10.3397.908"
+    read = _signoff_study(store, uid)
+    store.save_run(**{**_run_row(read["bundle_id"], "sha256:two", 2), "study_uid": uid})
+    with pytest.raises(ReviewConflict):
+        _sign(store, uid)
+    assert store.get_study_report(uid) is None
+
+
+def test_a_signature_does_not_come_back_with_the_result_it_was_given_to(store):
+    """Result one, signed; result two takes its id; result one is stored again: sign again."""
+    uid = "1.2.826.0.1.3680043.10.3397.909"
+    read = _signoff_study(store, uid)
+    _review(store, uid)
+    _sign(store, uid)
+    assert _problem(store, uid) is None
+    # The identical result again is no change, and must not cost the signature.
+    assert store.save_run(**{**_run_row(read["bundle_id"], "sha256:one", 1), "study_uid": uid}) == "unchanged"
+    assert _problem(store, uid) is None
+    for digest in ("sha256:two", "sha256:one"):
+        store.save_run(**{**_run_row(read["bundle_id"], digest, 1), "study_uid": uid})
+        assert _problem(store, uid) == "result"
+
+
+def test_signing_works_in_the_hour_that_summer_time_repeats(store, db_url):
+    """05:30 UTC on that day is 01:30 for the second time in New York."""
+    from sqlalchemy import text
+
+    from radion.storage.db import Store
+
+    uid = "1.2.826.0.1.3680043.10.3397.910"
+    _signoff_study(store, uid)
+    _review(store, uid)
+    with store.conn() as connection:
+        connection.execute(
+            text("UPDATE finding_reviews SET at = '2026-11-01 05:30:00+00' WHERE study_uid = :uid"), {"uid": uid}
+        )
+        connection.execute(
+            text("UPDATE analysis_runs SET created_at = '2026-11-01 05:00:00+00' WHERE study_uid = :uid"),
+            {"uid": uid},
+        )
+    joiner = "&" if "?" in db_url else "?"
+    local = Store(f"{db_url}{joiner}options=-c%20timezone%3DAmerica/New_York")
+    checked = local.list_reviews(study_uid=uid)[0]["at"]
+    assert checked.endswith("-04:00")
+    assert _sign(local, uid, reviews_checked_to=checked)["status"] == "signed"
+    assert _problem(local, uid) is None
+
+
+def test_starting_the_app_does_not_deadlock_with_reviews(store):
+    """A migration locks every table; a review reads three of them in its own order."""
+    import threading
+
+    uid = "1.2.826.0.1.3680043.10.3397.911"
+    _signoff_study(store, uid)
+    failures: list[BaseException] = []
+    done = threading.Event()
+
+    def reviewing() -> None:
+        while not done.is_set():
+            try:
+                _review(store, uid)
+            except Exception as exc:  # noqa: BLE001
+                failures.append(exc)
+
+    threads = [threading.Thread(target=reviewing) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    try:
+        for _ in range(25):
+            store.migrate(lock_wait_s=30)
+    finally:
+        done.set()
+        for thread in threads:
+            thread.join()
+    assert failures == []
+
+
+def test_a_result_analysed_again_after_another_is_the_latest_one_again(store):
+    """Otherwise the page would go on showing the other result for these images."""
+    uid = "1.2.826.0.1.3680043.10.3397.912"
+    first = _signoff_study(store, uid)
+    _review(store, uid)
+    _sign(store, uid)
+    other = {**_run_row("bundle-912-other", "sha256:other", 1), "study_uid": uid}
+    assert store.save_run(**other) == "inserted"
+    assert store.latest_run(uid)["bundle_id"] == "bundle-912-other"
+    again = {**_run_row(first["bundle_id"], "sha256:one", 1), "study_uid": uid}
+    assert store.save_run(**again) == "restored"
+    assert store.latest_run(uid)["bundle_id"] == first["bundle_id"]
+    # Another result was on the page in between: read it and sign it again.
+    assert _problem(store, uid) == "result"

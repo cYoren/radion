@@ -54,6 +54,9 @@ class FakeStore:
             return "inserted"
         return "unchanged" if previous["evidence_digest"] == row["evidence_digest"] else "replaced"
 
+    def get_run(self, bundle_id: str) -> dict | None:
+        return self.runs.get(bundle_id)
+
     def touch_study_analyzed(self, study_uid: str) -> None:
         pass
 
@@ -918,18 +921,134 @@ def test_batch_export_signed_status_follows_the_exported_evidence(analysis_run):
         "version": 1,
     }
 
-    class ReportStore:
-        def __init__(self, report):
-            self.report = report
-
-        def get_study_report(self, study_uid):
-            return self.report
-
-    uid = bundle.study.study_uid
-    assert _report_status(ReportStore(signed), uid, evidence, bundle.evidence_digest) == "signed"
-    assert _report_status(ReportStore(signed), uid, evidence, None) == "signed"
+    assert _report_status(signed, evidence, bundle.evidence_digest) == "signed"
+    assert _report_status(signed, evidence, None) == "signed"
     # The stored row was edited under its recorded digest: what would be exported
     # is not what was signed, even though the stored digest still matches.
     edited = {**evidence, "findings": evidence["findings"][1:]}
-    assert _report_status(ReportStore(signed), uid, edited, bundle.evidence_digest) == "unsigned"
-    assert _report_status(ReportStore({**signed, "signed_by": "dr.local"}), uid, evidence, None) == "unsigned"
+    assert _report_status(signed, edited, bundle.evidence_digest) == "unsigned"
+    assert _report_status({**signed, "signed_by": "dr.local"}, evidence, None) == "unsigned"
+
+
+# ---------------------------------------------------------------------------
+# Second independent review
+# ---------------------------------------------------------------------------
+
+
+def _signed_store(bundle, **report) -> FakeStore:
+    store = FakeStore(
+        report={
+            "status": "signed",
+            "signed_by": "Ana Lima",
+            "signed_bundle_id": bundle.bundle_id,
+            "signed_digest": bundle.evidence_digest,
+            "version": 1,
+            "signed_at": "2026-12-25T12:00:00+00:00",
+            "updated_at": "2026-12-25T12:00:00+00:00",
+            **report,
+        },
+        reviews=[
+            {"finding_id": f.id, "run_id": "compiler", "action": "accept", "at": "2026-12-25T11:00:00+00:00"}
+            for f in bundle.findings
+            if f.presence.value == "present"
+        ],
+    )
+    store.runs[bundle.bundle_id] = {"created_at": "2026-12-25T10:00:00+00:00"}
+    return store
+
+
+def test_a_review_after_the_signature_voids_it(analysis_run):
+    """Whoever accepts what the signer rejected must not change a FINAL SR in the signer's name."""
+    from radion.service import release_for
+
+    store = _signed_store(analysis_run.bundle)
+    assert release_for(store, analysis_run.bundle) is not None
+    store.reviews[0] = {**store.reviews[0], "at": "2026-12-25T12:00:01+00:00", "reviewer": "dr.local"}
+    assert release_for(store, analysis_run.bundle) is None
+
+
+def test_a_save_that_does_not_know_the_signature_voids_it(analysis_run):
+    """An app version from before the review gate rewrites the text and leaves the signature columns."""
+    from radion.service import release_for
+
+    store = _signed_store(analysis_run.bundle, updated_at="2026-12-25T13:00:00+00:00")
+    assert release_for(store, analysis_run.bundle) is None
+
+
+def test_a_review_of_an_earlier_result_does_not_carry_over(analysis_run):
+    """A finding keeps its id when its value changes: an old accept is not a review of the new value."""
+    from radion.service import compiled_review_state
+
+    bundle = analysis_run.bundle
+    store = _signed_store(bundle)
+    assert compiled_review_state(store, bundle)[0] == []
+    store.runs[bundle.bundle_id] = {"created_at": "2026-12-25T11:30:00+00:00"}
+    present = [f.id for f in bundle.findings if f.presence.value == "present"]
+    assert compiled_review_state(store, bundle)[0] == present
+
+
+@pytest.mark.parametrize("name, expected", [("João Gonçalves", "Gonçalves^João"), ("Łukasz Żak", "Żak^Łukasz")])
+def test_the_signers_name_reads_back_as_written(name, expected, analysis_run, phantom_dir, tmp_path):
+    result = _export(
+        analysis_run.bundle,
+        phantom_dir,
+        analysis_run.artifacts_dir,
+        tmp_path / "out",
+        _signoff(analysis_run.bundle, reviewer=name),
+    )
+    sr = dcmread(result.sr_path)
+    assert sr.SpecificCharacterSet == "ISO_IR 192"
+    assert sr.VerifyingObserverSequence[0].VerifyingObserverName == expected
+
+
+def test_seg_and_sr_series_do_not_use_up_the_series_cap(phantom_dir):
+    """Radion's own SEGs come back from the archive as series of the study."""
+    from radion.domain.enums import Modality
+
+    source = DirectorySource(phantom_dir)
+    images = source.series_meta()
+    overlays = [
+        images[0].model_copy(update={"series_uid": f"1.2.3.{i}", "modality": Modality.SEG}) for i in range(5)
+    ]
+    source.series_meta = lambda: [*overlays, *images]
+    study = load_study(source, max_series=len(images))
+    assert study.dropped == []
+    assert images[0].series_uid in study.volumes
+
+
+def test_macos_companion_files_do_not_make_a_study_partial(phantom_copy):
+    first = next(phantom_copy.glob("*.dcm"))
+    (phantom_copy / f"0001_._{first.name}").write_bytes(
+        b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        " + b"\x00" * 200
+    )
+    assert load_study(DirectorySource(phantom_copy)).dropped == []
+
+
+def test_automatic_export_checks_the_images_it_is_about_to_cite(settings, phantom_copy, archive, monkeypatch):
+    """The files can be replaced while a signed study is analysed again."""
+    import pydicom
+
+    from radion import service
+
+    store = FakeStore()
+
+    def analyse_now():
+        return service.analyse_and_persist(DirectorySource(phantom_copy), settings=settings, store=store)
+
+    bundle = analyse_now().result.bundle
+    signed = _signed_store(bundle)
+    store.report, store.reviews = signed.report, signed.reviews
+    assert analyse_now().export.final
+
+    def then_replaced(*args, **kwargs):
+        result = analyse(*args, **kwargs)
+        for path in phantom_copy.glob("*.dcm"):
+            dataset = pydicom.dcmread(path)
+            dataset.PixelData = b"\0" * len(dataset.PixelData)
+            dataset.save_as(path)
+        return result
+
+    monkeypatch.setattr(service, "analyse", then_replaced)
+    late = analyse_now()
+    assert not late.export.final
+    assert any("not the ones that were analysed" in note for note in late.notes)
