@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import base64
 import re
+import shutil
+import subprocess
+import time
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import WebSocket
 from fastapi.testclient import TestClient
@@ -280,13 +284,93 @@ def test_only_the_consoles_own_page_changes_settings(env, db_url, password):
         assert client.post("/ui/studies/1.2/report", json={"sign": True}, headers=own).status_code == 422
 
 
-def test_the_gateway_passes_the_real_host_and_guards_the_archive():
+def test_the_gateway_passes_the_real_host():
     text = (REPO / "deploy/nginx/nginx.conf.template").read_text(encoding="utf-8")
-    locations = re.findall(r"location ([^{]+?)\s*\{(.*?\n?)\s*\}\n", text, flags=re.S)
-    archive = [body for name, body in locations if name.strip() in ("/dicom-web/", "/wado")]
-    console = [body for _name, body in locations if "api:8811" in body]
-    assert len(archive) == 4 and len(console) >= 9
-    assert all("$radion_archive_ok = 0" in body for body in archive)
+    console = [body for body in re.findall(r"location [^{]+\{(.*?)\}", text, flags=re.S) if "api:8811" in body]
+    assert len(console) >= 9
     # nginx replaces every inherited header when a location sets one of its own.
     assert all("Host $http_host;" in body for body in console if "proxy_set_header" in body)
     assert "\n  proxy_set_header Host $http_host;" in text
+
+
+NGINX = "nginx:1.27-alpine"
+
+
+def _docker(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60, check=False)
+
+
+def _gateway_args(tmp_path: Path, allowed: str) -> list[str]:
+    """The shipped entrypoint and template, with upstreams that refuse at once."""
+    text = (REPO / "deploy/nginx/nginx.conf.template").read_text(encoding="utf-8")
+    (tmp_path / "nginx.conf.template").write_text(
+        re.sub(r"(api:8811|orthanc:8042|ohif:80)\b", "127.0.0.1:9", text), encoding="utf-8"
+    )
+    shutil.copy(REPO / "deploy/nginx/entrypoint.sh", tmp_path)
+    return [
+        "-e", f"RADION_ALLOWED_HOSTS={allowed}", "-v", f"{tmp_path}:/etc/nginx/radion:ro",
+        "--entrypoint", "/bin/sh", NGINX, "/etc/nginx/radion/entrypoint.sh",
+    ]  # fmt: skip
+
+
+@pytest.fixture
+def docker_nginx():
+    if shutil.which("docker") is None or _docker("image", "inspect", NGINX).returncode:
+        pytest.skip(f"needs docker with the {NGINX} image")
+
+
+@pytest.mark.integration
+def test_the_gateway_guards_the_archive(docker_nginx, tmp_path):
+    names = "Reading-Room.example, 192.168.1.20,[fd00::5],localhost,reading-room.example"
+    started = _docker(
+        "run", "-d", "--rm", "-p", "127.0.0.1::8080", "-p", "127.0.0.1::8081", *_gateway_args(tmp_path, names)
+    )
+    assert started.returncode == 0, started.stderr
+    container = started.stdout.strip()
+    try:
+        ports = [_docker("port", container, port).stdout.split(":")[-1].strip() for port in ("8080", "8081")]
+        cross = {"Sec-Fetch-Site": "cross-site"}
+        # 403 is the guard; 502 means that nginx went on to the (absent) archive.
+        cases = [
+            ("GET", {}, 502),
+            ("GET", {"Host": "reading-room.example:8101"}, 502),
+            ("GET", {"Host": "192.168.1.20"}, 502),
+            ("GET", {"Host": "[fd00::5]:8101"}, 502),
+            ("GET", {"Host": "[::1]:8101"}, 502),
+            ("GET", {"Host": "evil.example"}, 403),
+            ("GET", {"Host": "evil.example", "Origin": "http://evil.example", "Sec-Fetch-Site": "same-origin"}, 403),
+            ("GET", {"Host": "a:1", "Origin": "http://a:1"}, 403),
+            ("GET", {"Host": "localhost:1", "Origin": "http://localhost:1", "Sec-Fetch-Site": "same-origin"}, 502),
+            ("GET", {"Origin": "https://evil.example"}, 403),
+            ("GET", cross | {"Sec-Fetch-Mode": "no-cors"}, 403),
+            ("GET", cross | {"Sec-Fetch-Mode": "navigate"}, 502),
+            ("GET", cross | {"Sec-Fetch-Mode": "navigate", "Host": "evil.example"}, 403),
+            ("POST", {}, 502),
+            ("POST", {"Host": "localhost:1", "Origin": "http://localhost:1"}, 502),
+            ("POST", {"Host": "localhost:1", "Origin": "http://localhost:3000"}, 403),
+            ("POST", {"Origin": "null"}, 403),
+            ("POST", cross, 403),
+            ("POST", cross | {"Sec-Fetch-Mode": "navigate"}, 403),
+        ]
+        with httpx.Client(transport=httpx.HTTPTransport(retries=5), timeout=10) as client:
+            for port in ports:
+                for _ in range(50):
+                    try:
+                        client.get(f"http://127.0.0.1:{port}/")
+                        break
+                    except httpx.TransportError:
+                        time.sleep(0.1)
+                for path in ("/dicom-web/studies", "/wado"):
+                    for method, headers, expected in cases:
+                        got = client.request(method, f"http://127.0.0.1:{port}{path}", headers=headers)
+                        assert got.status_code == expected, (port, path, method, headers)
+    finally:
+        _docker("stop", "-t", "1", container)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("value", ["*", "reading-room.example:8811", "https://reading-room.example", 'a"1;'])
+def test_the_gateway_refuses_the_same_settings_as_the_console(docker_nginx, tmp_path, value):
+    result = _docker("run", "--rm", *_gateway_args(tmp_path, value))
+    assert result.returncode == 1
+    assert "RADION_ALLOWED_HOSTS" in result.stderr

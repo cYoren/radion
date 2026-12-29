@@ -19,18 +19,27 @@ set -eu
 RADION_ORTHANC_AUTH="Basic $(printf '%s:%s' "$ORTHANC_USER" "$ORTHANC_PASSWORD" | base64 | tr -d '\n')"
 export RADION_ORTHANC_AUTH
 
-# "a.example, 192.168.1.20" -> one `"name" 1;` map entry per line.
+# "a.example, 192.168.1.20" -> one `"name" 1;` map entry per line. The same
+# entries are refused as in radion/config.py: a wildcard, a URL, a port.
+refuse_host() {
+  echo "RADION_ALLOWED_HOSTS: '$1' is not a host name or address (no scheme, port or wildcard)" >&2
+  exit 1
+}
 RADION_HOST_MAP=""
+set -f   # an entry such as * must reach the check, not become file names
 for name in $(printf '%s' "${RADION_ALLOWED_HOSTS:-}" | tr 'A-Z,' 'a-z ' | tr -d '[]'); do
   case "$name" in
-    *[!a-z0-9.:_-]*) echo "RADION_ALLOWED_HOSTS: '$name' is not a host name or address" >&2; exit 1 ;;
     localhost|127.0.0.1|::1) continue ;;   # in the template; nginx refuses a duplicate
-    *:*) name="[$name]" ;;   # nginx keeps the brackets of an IPv6 host
+    *:*:*)
+      case "$name" in *[!a-f0-9.:]*) refuse_host "$name" ;; esac
+      name="[$name]" ;;   # nginx keeps the brackets of an IPv6 host
+    *[!a-z0-9._-]*) refuse_host "$name" ;;
   esac
   case "$RADION_HOST_MAP" in *"\"$name\""*) continue ;; esac
   RADION_HOST_MAP="$RADION_HOST_MAP
     \"$name\" 1;"
 done
+set +f
 export RADION_HOST_MAP
 
 envsubst '${RADION_ORTHANC_AUTH} ${RADION_HOST_MAP}' \

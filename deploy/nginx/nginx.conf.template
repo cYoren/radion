@@ -24,7 +24,7 @@ http {
   # /dicom-web and /wado never reach the api, and this gateway adds the archive
   # credentials to them, so the same two checks are made here: a page that
   # rebound its own name to this machine must not read images, and a page of
-  # another site must not store any. Names come from RADION_ALLOWED_HOSTS.
+  # another site must not load or store any. Names come from RADION_ALLOWED_HOSTS.
   map $host $radion_known_host {
     default 0;
     localhost 1;
@@ -43,10 +43,11 @@ http {
     "~^[^|]*\|$" 1;
     "~^(?<radion_authority>[^|]+)\|https?://\k<radion_authority>$" 1;
   }
-  map "$radion_known_host $request_method $radion_own_site$radion_own_origin" $radion_archive_ok {
+  # Known host, own page. A link to an archive URL is the one exception.
+  map "$request_method $http_sec_fetch_mode|$radion_known_host$radion_own_site$radion_own_origin" $radion_archive_ok {
     default 0;
-    "~^1 (GET|HEAD) " 1;
-    "~^1 [A-Z]+ 11$" 1;
+    "~\|111$" 1;
+    "~^(GET|HEAD) navigate\|101$" 1;
   }
 
   # ---------------------------------------------------------------------------
