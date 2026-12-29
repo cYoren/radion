@@ -17,6 +17,38 @@ http {
   # container is recreated.
   resolver 127.0.0.11 valid=10s ipv6=off;
 
+  # The api decides which Host and Origin it accepts (radion/api/origin_guard.py),
+  # so it must see the ones the browser sent, port included.
+  proxy_set_header Host $http_host;
+
+  # /dicom-web and /wado never reach the api, and this gateway adds the archive
+  # credentials to them, so the same two checks are made here: a page that
+  # rebound its own name to this machine must not read images, and a page of
+  # another site must not store any. Names come from RADION_ALLOWED_HOSTS.
+  map $host $radion_known_host {
+    default 0;
+    localhost 1;
+    127.0.0.1 1;
+    "[::1]" 1;
+    ${RADION_HOST_MAP}
+  }
+  map $http_sec_fetch_site $radion_own_site {
+    default 0;
+    "" 1;
+    same-origin 1;
+    none 1;
+  }
+  map "$http_host|$http_origin" $radion_own_origin {
+    default 0;
+    "~^[^|]*\|$" 1;
+    "~^(?<radion_authority>[^|]+)\|https?://\k<radion_authority>$" 1;
+  }
+  map "$radion_known_host $request_method $radion_own_site$radion_own_origin" $radion_archive_ok {
+    default 0;
+    "~^1 (GET|HEAD) " 1;
+    "~^1 [A-Z]+ 11$" 1;
+  }
+
   # ---------------------------------------------------------------------------
   # Console origin: the evidence console owns "/" here. The viewer is a separate
   # origin (below) because a static SPA cannot share "/" with the console.
@@ -30,6 +62,7 @@ http {
       proxy_pass http://$api;
       proxy_http_version 1.1;
       proxy_set_header Connection "";
+      proxy_set_header Host $http_host;
       proxy_buffering off;
     }
     location /ui/ {
@@ -37,6 +70,7 @@ http {
       proxy_pass http://$api;
       proxy_http_version 1.1;
       proxy_set_header Connection "";
+      proxy_set_header Host $http_host;
       proxy_buffering off;
     }
     location /healthz   { set $api api:8811; proxy_pass http://$api; }
@@ -49,6 +83,10 @@ http {
     # Orthanc DICOMweb, so console links to stored studies resolve. Credentials
     # are injected because browsers do not prompt for XHR requests.
     location /dicom-web/ {
+      default_type application/json;
+      if ($radion_archive_ok = 0) {
+        return 403 '{"detail": "The image archive answers only this radion install. Set RADION_ALLOWED_HOSTS to the names other machines use to open it, and restart."}';
+      }
       set $archive orthanc:8042; proxy_pass http://$archive;
       proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";
       proxy_set_header Host $host;
@@ -58,6 +96,10 @@ http {
       proxy_buffering off;
     }
     location /wado {
+      default_type application/json;
+      if ($radion_archive_ok = 0) {
+        return 403 '{"detail": "The image archive answers only this radion install. Set RADION_ALLOWED_HOSTS to the names other machines use to open it, and restart."}';
+      }
       set $archive orthanc:8042; proxy_pass http://$archive;
       proxy_set_header Host $host;
       proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";
@@ -67,7 +109,7 @@ http {
     location / {
       set $api api:8811;
       proxy_pass http://$api;
-      proxy_set_header Host $host;
+      proxy_set_header Host $http_host;
       proxy_set_header X-Forwarded-Proto $scheme;
     }
   }
@@ -81,6 +123,10 @@ http {
     server_name _;
 
     location /dicom-web/ {
+      default_type application/json;
+      if ($radion_archive_ok = 0) {
+        return 403 '{"detail": "The image archive answers only this radion install. Set RADION_ALLOWED_HOSTS to the names other machines use to open it, and restart."}';
+      }
       set $archive orthanc:8042; proxy_pass http://$archive;
       proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";
       proxy_set_header Host $host;
@@ -90,6 +136,10 @@ http {
       proxy_buffering off;
     }
     location /wado {
+      default_type application/json;
+      if ($radion_archive_ok = 0) {
+        return 403 '{"detail": "The image archive answers only this radion install. Set RADION_ALLOWED_HOSTS to the names other machines use to open it, and restart."}';
+      }
       set $archive orthanc:8042; proxy_pass http://$archive;
       proxy_set_header Host $host;
       proxy_set_header Authorization "${RADION_ORTHANC_AUTH}";

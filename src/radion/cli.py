@@ -10,10 +10,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
-from radion.config import PIPELINE_VERSION, PLATFORM_VERSION, get_settings
+from radion.config import PIPELINE_VERSION, PLATFORM_VERSION, get_settings, reset_settings_cache
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -390,6 +391,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     import uvicorn
 
+    if args.host:
+        # The app checks the Host header against the configured host, so it has
+        # to see the one from the command line.
+        os.environ["RADION_HOST"] = args.host
+        reset_settings_cache()
     settings = get_settings()
     if getattr(args, "with_worker", False):
         # One command for a workstation install: the console, the reading room and
@@ -402,7 +408,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     uvicorn.run(
         "radion.api.app:create_app",
         factory=True,
-        host=args.host or settings.host,
+        host=settings.host,
         port=args.port or settings.port,
         log_level="info",
     )

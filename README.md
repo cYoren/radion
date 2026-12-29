@@ -207,6 +207,12 @@ any other PHI surface:
   The `stdio` transport needs nothing, because it inherits the caller's trust.
 * The console pages are open only while `RADION_CONSOLE_PASSWORD` is empty. Set it
   (HTTP Basic, any username) before the console can be reached from elsewhere.
+* Only the console's own pages may use it. A request for a name the install does
+  not know, or a request sent by a page of another site, is refused with 403. By
+  default the known names are `localhost`, `127.0.0.1` and `::1`. For other machines
+  set `RADION_ALLOWED_HOSTS`, for example `reading-room.example,192.168.1.20`. A
+  reverse proxy must pass the original `Host` header, port included. Requests with
+  a valid API key work under any name.
 * `/healthz` answers with a status word. The version, tool health, archive
   reachability, queue depth and artifact path live at `/healthz/detail`, behind
   the key, and `/metrics` is behind the key as well.

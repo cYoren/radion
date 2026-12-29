@@ -32,6 +32,8 @@ x-radion-env: &radion-env
   # Optional HTTP Basic password for the evidence console pages. Set it before
   # publishing the gateway beyond this host: those pages render study data.
   RADION_CONSOLE_PASSWORD: ${RADION_CONSOLE_PASSWORD:-}
+  # Names other machines use to open the console. Empty answers to loopback only.
+  RADION_ALLOWED_HOSTS: ${RADION_ALLOWED_HOSTS:-}
   RADION_LLM_ENABLED: ${RADION_LLM_ENABLED:-false}
   RADION_LLM_PROVIDER: ${RADION_LLM_PROVIDER:-none}
   RADION_LLM_MODEL: ${RADION_LLM_MODEL:-}
@@ -115,7 +117,8 @@ services:
         condition: service_started
     ports:
       # Loopback by default. Publishing a PHI surface on every interface is a
-      # deliberate act: change the bind, then set RADION_CONSOLE_PASSWORD.
+      # deliberate act: change the bind, then set RADION_CONSOLE_PASSWORD
+      # and RADION_ALLOWED_HOSTS.
       - "127.0.0.1:${RADION_API_PORT:-8811}:8811"
     restart: unless-stopped
 
@@ -188,6 +191,7 @@ services:
     environment:
       ORTHANC_USER: ${ORTHANC_USER:-radion}
       ORTHANC_PASSWORD: ${ORTHANC_PASSWORD:-radion}
+      RADION_ALLOWED_HOSTS: ${RADION_ALLOWED_HOSTS:-}
     entrypoint: ["/bin/sh", "/etc/nginx/radion/entrypoint.sh"]
     volumes:
       - ./deploy/nginx/entrypoint.sh:/etc/nginx/radion/entrypoint.sh:ro
@@ -195,7 +199,7 @@ services:
     ports:
       # The gateway is the entry point for the console and the OHIF viewer. It is
       # loopback-bound by default; expose it only behind TLS and, for the console,
-      # with RADION_CONSOLE_PASSWORD set.
+      # with RADION_CONSOLE_PASSWORD and RADION_ALLOWED_HOSTS set.
       - "127.0.0.1:${RADION_GATEWAY_PORT:-8100}:8080"
       - "127.0.0.1:${RADION_VIEWER_PORT:-8101}:8081"
     depends_on:

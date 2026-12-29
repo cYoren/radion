@@ -8,7 +8,9 @@ off by default and named so that turning it on is a deliberate act.
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import os
+import re
 import subprocess
 import tempfile
 from functools import lru_cache
@@ -35,6 +37,11 @@ def _secret_from_env(name: str, default: str = "") -> str:
     if path and Path(path).exists():
         return Path(path).read_text(encoding="utf-8").strip()
     return default
+
+
+def host_name(value: str) -> str:
+    """A host name or address in the one spelling that comparisons use."""
+    return value.strip().strip("[]").rstrip(".").lower()
 
 
 def git_digest() -> str | None:
@@ -126,6 +133,11 @@ class Settings(BaseSettings):
     # -- server -----------------------------------------------------------
     host: str = "127.0.0.1"
     port: int = 8811
+    # Names and addresses, separated by commas, that browsers use to reach this
+    # server from other machines. Loopback names, ``host`` and the name in
+    # ``public_base_url`` are always accepted; anything else is refused, so that
+    # a web page cannot read the console through DNS rebinding.
+    allowed_hosts: str = ""
     # -- MCP --------------------------------------------------------------
     mcp_allow_writes: bool = False
     mcp_host: str = "127.0.0.1"
@@ -260,6 +272,26 @@ class Settings(BaseSettings):
         with contextlib.suppress(OSError):
             value.mkdir(parents=True, exist_ok=True)
         return value
+
+    @field_validator("allowed_hosts", mode="after")
+    @classmethod
+    def _names_only(cls, value: str) -> str:
+        # A wildcard or a pasted URL would otherwise match nothing in silence.
+        for entry in filter(None, map(host_name, value.split(","))):
+            if re.fullmatch(r"[a-z0-9._-]+", entry):
+                continue
+            try:
+                ipaddress.IPv6Address(entry)
+            except ValueError:
+                raise ValueError(
+                    "RADION_ALLOWED_HOSTS takes names or addresses such as reading-room.example "
+                    f"or 192.168.1.20, without scheme, port or wildcard; got {entry!r}"
+                ) from None
+        return value
+
+    @property
+    def allowed_host_names(self) -> frozenset[str]:
+        return frozenset(filter(None, map(host_name, self.allowed_hosts.split(","))))
 
     @property
     def llm_credentials(self) -> str:
