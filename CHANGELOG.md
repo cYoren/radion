@@ -16,6 +16,15 @@ in `docs/DEMO-BUILD-BRIEF.md`, and Phase 0 of the agent harness described in
   is validated before submission; masks and reference measurements stay out of
   the prompt.
 
+### Security
+- **The console refuses requests from other web pages (2026-12-29, #26).** A page
+  open in the same browser could read studies through DNS rebinding, and could
+  upload files or load cases without reading the answer. Every request now has to
+  name a host the install knows, and a request that a page of another site sends
+  is refused. The gateway checks its `/dicom-web` and `/wado` routes the same way.
+  **An install that other machines open by name or address must set
+  `RADION_ALLOWED_HOSTS`** (see "Who can read all this" in `README.md`).
+
 ### Changed
 - **Assistant start screen is the app's home (2026-12-16).** The console root and
   the Electron desktop shell now open on the Assistant start page (`/assistant`)

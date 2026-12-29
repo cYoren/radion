@@ -49,6 +49,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
+from radion.api.origin_guard import OriginGuard
 from radion.config import PIPELINE_VERSION, PLATFORM_VERSION, get_settings
 from radion.pipeline.orchestrator import PipelineError
 from radion.security import secrets_match
@@ -144,26 +145,30 @@ def create_app() -> FastAPI:
         app.mount("/client", StaticFiles(directory=str(client_dist), html=True), name="client")
 
     def settings():  # noqa: ANN201
-        return state["settings"]
+        return state.get("settings") or get_settings()
 
     def store() -> Store:
         return state["store"]
+
+    def has_api_key(x_api_key: str | None, authorization: str | None) -> bool:
+        given = x_api_key
+        if not given and authorization and authorization.lower().startswith("bearer "):
+            given = authorization[7:].strip()
+        return secrets_match(given, settings().api_credentials)
+
+    app.add_middleware(OriginGuard, settings=settings, has_api_key=has_api_key)
 
     def require_key(
         x_api_key: str | None = Header(default=None),
         authorization: str | None = Header(default=None),
     ) -> None:
         """Require the API key. Fails closed: an unset key is a configuration error."""
-        expected = settings().api_credentials
-        if not expected:
+        if not settings().api_credentials:
             raise HTTPException(
                 status_code=503,
                 detail="RADION_API_KEY is not configured; the API is disabled",
             )
-        given = x_api_key
-        if not given and authorization and authorization.lower().startswith("bearer "):
-            given = authorization[7:].strip()
-        if not secrets_match(given, expected):
+        if not has_api_key(x_api_key, authorization):
             raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
 
     def require_console(authorization: str | None = Header(default=None)) -> None:

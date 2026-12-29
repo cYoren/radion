@@ -26,6 +26,10 @@ from radion.synthetic.phantom import PhantomTruth, build_volume, generate
 from radion.tools.base import ToolContext
 from radion.tools.registry import ToolRegistry, get_registry
 
+# Starlette's TestClient calls itself "testserver". tests/test_origin_guard.py
+# clears this and checks the names a real install answers to.
+os.environ["RADION_ALLOWED_HOSTS"] = "testserver"
+
 
 @pytest.fixture(scope="session")
 def phantom_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:

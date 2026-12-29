@@ -4,6 +4,7 @@ import solid from "@solidjs/vite-plugin";
 export default defineConfig({
   plugins: [solid()],
   base: "/client/",
-  server: { port: 5174, proxy: { "/ui": "http://127.0.0.1:8000" } },
+  // Keep the browser's Host: the console refuses writes whose Origin differs from it.
+  server: { port: 5174, proxy: { "/ui": { target: "http://127.0.0.1:8000", changeOrigin: false } } },
   build: { target: "es2022" },
 });
