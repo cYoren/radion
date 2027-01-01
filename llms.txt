@@ -1,0 +1,39 @@
+# Radion
+
+> Radion is an open source (AGPL-3.0-or-later) AI radiology harness by
+> Gustavo Marcelino (medhub): deterministic MCP instruments for viewing,
+> measuring and segmenting medical images, plus a benchmark scoreboard that
+> scores agent outputs against reference data. Research and decision
+> support only. Not a medical device, nothing clinically validated, and
+> reports are an editable draft for clinician review, not an autonomous
+> diagnosis.
+
+Key facts:
+- Source: https://github.com/cYoren/radion
+- Stack: DICOM ingest (folder, DICOMweb or Orthanc), geometry validation,
+  study classification with recorded reasons, conditional tool routing,
+  typed evidence with provenance, evidence grading, structured reports, and
+  DICOM SEG plus TID 1500 SR export. Viewer is OHIF; the Reading Room is a
+  two-pane workstation where a clinician reviews each finding with accept,
+  correct and reject controls.
+- Built-in pathology detectors are limited to chest CT. Benchmark packs
+  cover CT, radiograph and MR tasks; task counts and scores live in the
+  generated report docs/EVALUATION-AGENT.md, not in this file.
+- Quickstart: clone the repository, copy .env.example to .env, set
+  RADION_API_KEY, then run ./scripts/demo.sh for the Docker stack with a
+  synthetic chest CT phantom. See README.md for the full quickstart.
+- Agents start with AGENTS.md and the documentation index in
+  docs/README.md. Tool contracts are in docs/TOOL-CONTRACTS.md and the tool
+  catalogue in docs/TOOL-CATALOGUE.md.
+- Licence: GNU AGPL-3.0-or-later for the code. Model weights and demo data
+  keep their own licences; see LICENSE_MATRIX.md.
+- Citation: use CITATION.cff in the repository.
+
+## Common questions
+- Is Radion a diagnostic product? No. It is a research harness and decision
+  support tool. A clinician reviews and edits every draft finding.
+- How do agents use Radion? Through MCP tools for viewing, measuring and
+  segmenting images, grouped into toolsets, with provenance recorded for
+  each measurement.
+- How are agents scored? A benchmark scores agent outputs against reference
+  data; the quality of those references limits what each score can tell us.

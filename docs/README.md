@@ -15,6 +15,7 @@ Read [AGENTS](../AGENTS.md) first. [ROADMAP](../ROADMAP.md) is the only executio
 | Task | Active reference |
 |---|---|
 | Setup and demo | [README](../README.md) |
+| AI assistant summary and citation | [llms.txt](../llms.txt), [CITATION.cff](../CITATION.cff) |
 | Architecture and product constraints | [ARCHITECTURE](../ARCHITECTURE.md), [harness principles](AGENT-HARNESS-BRIEF.md), [ADRs](adr/) |
 | Unresolved engineering decisions | [HARNESS-PLAN](HARNESS-PLAN.md) |
 | Tool and integration contracts | [TOOL-CATALOGUE](TOOL-CATALOGUE.md), [TOOL-CONTRACTS](TOOL-CONTRACTS.md), [integration](integration/) |

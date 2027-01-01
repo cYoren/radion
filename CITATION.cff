@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use Radion in research, please cite it as below."
+title: "Radion"
+type: software
+authors:
+  - family-names: Marcelino
+    given-names: Gustavo
+    alias: cYoren
+    website: "https://github.com/cYoren"
+repository-code: "https://github.com/cYoren/radion"
+abstract: "Open source AI radiology harness: deterministic MCP instruments for viewing, measuring and segmenting medical images, a clinician review reading room, and a benchmark scoreboard for radiology agents. Research and decision support only, not a medical device."
+license: AGPL-3.0-or-later
+keywords:
+  - radiology
+  - medical imaging
+  - DICOM
+  - MCP
+  - AI agents
+  - benchmark
+  - chest CT

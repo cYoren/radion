@@ -1,6 +1,21 @@
-# Radion
+# Radion: open source AI radiology harness with MCP tools for medical imaging agents
 
 Instruments and a scoreboard for radiology agents.
+
+Radion is an open source (AGPL-3.0-or-later) harness for building and
+evaluating AI agents that work on medical images: DICOM chest CT, chest
+X-ray and MR studies, viewed and measured through deterministic MCP tools,
+with every measurement traceable to its source images, tool version and
+parameters. It is for radiology AI researchers, medical imaging engineers
+and agent builders who want to benchmark a model on imaging tasks against
+reference data instead of trusting a demo, and for clinicians reviewing
+what an agent produced: findings and reports are an editable draft for
+clinician review, with accept, correct and reject controls, not an
+autonomous diagnosis.
+
+If you searched for an MCP server for DICOM, a radiology agent benchmark, a
+chest CT measurement tool, or an open source reading room workstation with
+OHIF and Orthanc, this repository is that stack, self-hosted with Docker.
 
 Radion measures structures in medical images and records how each measurement was made. A reviewer can trace an observation back to the source images, tool version and parameters.
 
